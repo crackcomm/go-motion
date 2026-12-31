@@ -36,6 +36,7 @@ const (
 	OpOpenAbove             // O — open line above preserving indent
 	OpReplace               // r — replace characters in range with Char
 	OpJoin                  // J — join lines in range
+	OpJoinRaw               // gJ — join lines without adding or removing spaces
 	OpToggleCase            // ~ — toggle case in range
 	OpLowerCase             // gu — lowercase range
 	OpUpperCase             // gU — uppercase range
@@ -108,6 +109,7 @@ type Result struct {
 	InsertText   string
 	KeepRegister bool
 	Visual       bool
+	CursorAfter  bool
 }
 
 // Key represents a single key press for the composition engine.

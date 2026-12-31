@@ -96,7 +96,7 @@ func FuzzMotionConsistency(f *testing.F) {
 	}
 
 	simpleMotions := []Key{'h', 'j', 'k', 'l', 'w', 'b', 'e', 'W', 'B', 'E', '0', '$', '^', '{', '}', '%', 'G'}
-	gMotions := []Key{'g', '_', 'e', 'E'}
+	gMotions := []Key{'g', '_', 'e', 'E', 'j', 'k', '0', '$', '^'}
 	searchOps := []Key{'f', 'F', 't', 'T'}
 
 	f.Fuzz(func(t *testing.T, s string) {
@@ -224,10 +224,11 @@ func FuzzOperatorsAndVisual(f *testing.F) {
 
 	seqs := []string{
 		"dw", "cw", "yw", "de", "dge", "d^", "d0", "d$", "D", "C", "Y", "dd", "cc", "yy",
-		"dj", "dk", "dG", "dgg", "x", "X", "s", "S", "rx", "J", "~", "guw", "gUiw", "guu", "gUU",
+		"dj", "dk", "dgj", "dgk", "dG", "dgg", "x", "X", "s", "S", "rx", "J", "gJ", "~",
+		"guw", "gUiw", "g~w", "g~~", "guu", "gUU",
 		">>", "<<", ">j", "<j",
-		"vd", "vc", "vy", "vjd", "vld", "v~", "vu", "vU", "vrx",
-		"Vd", "Vc", "Vy", "Vjd", "V>", "V<", "VJ",
+		"vd", "vc", "vy", "vjd", "vgjd", "vld", "v~", "vu", "vU", "v2lgu", "vrx",
+		"Vd", "Vc", "Vy", "Vjd", "V>", "V<", "VJ", "VjgJ",
 	}
 
 	f.Fuzz(func(t *testing.T, s string, posSel uint8, seqSel uint8) {

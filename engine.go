@@ -79,6 +79,8 @@ const (
 	motionBwdT                      // T — till char backward
 	motionX                         // x — delete char at cursor
 	motionXBack                     // X — delete char before cursor
+	motionGJ                        // gj — down (charwise with operators)
+	motionGK                        // gk — up (charwise with operators)
 )
 
 // engineState tracks the current position in a key sequence.
@@ -624,6 +626,9 @@ func (e *Engine) handleOp(text []rune, cursor int, r rune, cnt int) Result {
 	case r == '<' && e.op == OpDedent:
 		return e.lineOp(text, cursor, OpDedent, cnt)
 
+	case r == '~' && e.op == OpToggleCase:
+		return e.lineOp(text, cursor, OpToggleCase, cnt)
+
 	case r == 'u' && e.op == OpLowerCase:
 		return e.lineOp(text, cursor, OpLowerCase, cnt)
 
@@ -795,7 +800,80 @@ func (e *Engine) handleG(text []rune, cursor int, r rune, cnt int) Result {
 		}
 		return e.navigateMotion(text, cursor, motionGe, cnt)
 
+	case 'j':
+		if e.op != OpNone {
+			return e.execute(text, cursor, motionGJ, cnt)
+		}
+		return e.navigateMotion(text, cursor, motionGJ, cnt)
+	case 'k':
+		if e.op != OpNone {
+			return e.execute(text, cursor, motionGK, cnt)
+		}
+		return e.navigateMotion(text, cursor, motionGK, cnt)
+	case '0':
+		if e.op != OpNone {
+			return e.execute(text, cursor, motionZero, 0)
+		}
+		return e.navigateMotion(text, cursor, motionZero, 0)
+	case '$':
+		if e.op != OpNone {
+			return e.execute(text, cursor, motionDollar, cnt)
+		}
+		return e.navigateMotion(text, cursor, motionDollar, cnt)
+	case '^':
+		if e.op != OpNone {
+			return e.execute(text, cursor, motionCaret, cnt)
+		}
+		return e.navigateMotion(text, cursor, motionCaret, cnt)
+	case 'I':
+		if e.op == OpNone && e.visual == VisualNone {
+			e.Reset()
+			e.ClearDesiredCol()
+			return Result{Kind: ResultInsert, Cursor: LineStart(text, cursor), Insert: true}
+		}
+		return e.cancel()
+	case 'J':
+		if e.visual != VisualNone {
+			lr := visualLineRange(text, e.selectionOrEmpty(text, cursor))
+			if LineStart(text, lr.Start) == LineStart(text, lr.End) {
+				nextLine := moveLineStart(text, lr.Start, 1)
+				if nextLine == LineStart(text, lr.Start) {
+					e.saveAndExitVisual(cursor)
+					e.Reset()
+					e.ClearDesiredCol()
+					return Result{Kind: ResultNone}
+				}
+				_, lr.End = lineBounds(text, nextLine)
+			}
+			return e.execVisual(text, cursor, 'g', 'J', OpJoinRaw, lr, false, 0)
+		}
+		if e.op == OpNone {
+			e.Reset()
+			e.ClearDesiredCol()
+			srcLine := LineStart(text, cursor)
+			destLine := moveLineStart(text, cursor, max(cnt-1, 1))
+			if destLine == srcLine {
+				return Result{Kind: ResultNone}
+			}
+			_, le := lineBounds(text, destLine)
+			return Result{Kind: ResultExecute, Op: OpJoinRaw, Range: Range{Start: srcLine, End: le, Linewise: true}}
+		}
+		return e.cancel()
+	case '~':
+		if e.visual != VisualNone {
+			return e.execVisual(text, cursor, '~', 0, OpToggleCase, e.selectionOrEmpty(text, cursor), false, 0)
+		}
+		if e.op == OpNone {
+			e.record('~')
+			e.state = stOp
+			e.op = OpToggleCase
+			return Result{Kind: ResultNone}
+		}
+		return e.cancel()
 	case 'u':
+		if e.visual != VisualNone {
+			return e.execVisual(text, cursor, 'g', 'u', OpLowerCase, e.selectionOrEmpty(text, cursor), false, 0)
+		}
 		if e.op == OpNone {
 			e.record('u')
 			e.state = stOp
@@ -804,11 +882,34 @@ func (e *Engine) handleG(text []rune, cursor int, r rune, cnt int) Result {
 		}
 		return e.cancel()
 	case 'U':
+		if e.visual != VisualNone {
+			return e.execVisual(text, cursor, 'g', 'U', OpUpperCase, e.selectionOrEmpty(text, cursor), false, 0)
+		}
 		if e.op == OpNone {
 			e.record('U')
 			e.state = stOp
 			e.op = OpUpperCase
 			return Result{Kind: ResultNone}
+		}
+		return e.cancel()
+	case 'p':
+		if e.visual != VisualNone {
+			return e.execVisual(text, cursor, 'g', 'p', OpPasteAfter, e.selectionOrEmpty(text, cursor), false, cnt)
+		}
+		if e.op == OpNone {
+			e.Reset()
+			e.ClearDesiredCol()
+			return Result{Kind: ResultExecute, Op: OpPasteAfter, Cursor: cursor, Count: cnt, CursorAfter: true}
+		}
+		return e.cancel()
+	case 'P':
+		if e.visual != VisualNone {
+			return e.execVisual(text, cursor, 'g', 'P', OpPasteBefore, e.selectionOrEmpty(text, cursor), false, cnt)
+		}
+		if e.op == OpNone {
+			e.Reset()
+			e.ClearDesiredCol()
+			return Result{Kind: ResultExecute, Op: OpPasteBefore, Cursor: cursor, Count: cnt, CursorAfter: true}
 		}
 		return e.cancel()
 	case 'v':
@@ -1210,6 +1311,7 @@ func (e *Engine) execVisual(text []rune, cursor int, opKey rune, extraKey rune, 
 		Char:         extraKey,
 		Visual:       true,
 		KeepRegister: op == OpPasteBefore,
+		CursorAfter:  opKey == 'g' && (op == OpPasteAfter || op == OpPasteBefore),
 	}
 }
 
@@ -1286,6 +1388,8 @@ func (e *Engine) replayLastChange(text []rune, cursor int, overrideCnt int) Resu
 		var res Result
 		if lc.opKey == 'r' {
 			res = e.handleReplace(text, endPos, rune(lc.extraKey), cnt)
+		} else if lc.opKey == 'g' {
+			res = e.handleG(text, endPos, rune(lc.extraKey), cnt)
 		} else {
 			res = e.handleVisual(text, endPos, rune(lc.opKey), cnt)
 		}
@@ -1375,13 +1479,13 @@ func applyDesiredCol(text []rune, lineStart int, desired int) int {
 func (e *Engine) navigateMotion(text []rune, cursor int, mt motionType, cnt int) Result {
 	var pos int
 	switch mt {
-	case motionJ:
+	case motionJ, motionGJ:
 		if !e.hasDesiredCol {
 			e.desiredCol = max(cursor-LineStart(text, cursor), 0)
 			e.hasDesiredCol = true
 		}
 		pos = applyDesiredCol(text, moveLineStart(text, cursor, cnt), e.desiredCol)
-	case motionK:
+	case motionK, motionGK:
 		if !e.hasDesiredCol {
 			e.desiredCol = max(cursor-LineStart(text, cursor), 0)
 			e.hasDesiredCol = true
@@ -1495,9 +1599,9 @@ func resolveMotionPos(text []rune, cursor int, mt motionType, count int) int {
 			return cursor
 		}
 		return min(cursor+count, end)
-	case motionJ:
+	case motionJ, motionGJ:
 		return moveVertical(text, cursor, count)
-	case motionK:
+	case motionK, motionGK:
 		return moveVertical(text, cursor, -count)
 	case motionW:
 		return NextWordStart(text, cursor, count)
@@ -1681,6 +1785,12 @@ func resolveMotionRange(text []rune, cursor int, op Op, mt motionType, count int
 	dest := resolveMotionPos(text, cursor, mt, count)
 
 	switch mt {
+	case motionGJ, motionGK:
+		if LineStart(text, dest) == LineStart(text, cursor) {
+			return Range{Start: cursor, End: cursor}
+		}
+		return rangeFromCursor(text, cursor, dest, false)
+
 	case motionJ:
 		srcLine := LineStart(text, cursor)
 		destLine := moveLineStart(text, cursor, count)

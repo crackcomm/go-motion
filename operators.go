@@ -111,6 +111,9 @@ func ApplyWithShiftWidth(res Result, text []rune, cursor int, shiftWidth int) Ap
 	case OpJoin:
 		return applyJoin(text, cursor, res.Range)
 
+	case OpJoinRaw:
+		return applyJoinRaw(text, cursor, res.Range)
+
 	case OpToggleCase, OpLowerCase, OpUpperCase:
 		return applyCase(res, text, cursor)
 
@@ -141,13 +144,21 @@ func ApplyPaste(res Result, text []rune, cursor int, reg Register) ApplyResult {
 			ins = append(ins, '\n')
 			ins = append(ins, body...)
 			newText := insertSpan(text, le, ins)
-			return ApplyResult{Text: newText, Cursor: ClampNormal(newText, FirstNonBlank(newText, le+1))}
+			cur := FirstNonBlank(newText, le+1)
+			if res.CursorAfter {
+				cur = afterPastedLine(newText, le+1+len(body))
+			}
+			return ApplyResult{Text: newText, Cursor: ClampNormal(newText, cur)}
 		}
 		ins := make([]rune, 0, len(body)+1)
 		ins = append(ins, body...)
 		ins = append(ins, '\n')
 		newText := insertSpan(text, ls, ins)
-		return ApplyResult{Text: newText, Cursor: ClampNormal(newText, FirstNonBlank(newText, ls))}
+		cur := FirstNonBlank(newText, ls)
+		if res.CursorAfter {
+			cur = afterPastedLine(newText, ls+len(body))
+		}
+		return ApplyResult{Text: newText, Cursor: ClampNormal(newText, cur)}
 	}
 
 	payload := []rune(strings.Repeat(reg.Text, cnt))
@@ -158,7 +169,9 @@ func ApplyPaste(res Result, text []rune, cursor int, reg Register) ApplyResult {
 	}
 	newText := insertSpan(text, insertAt, payload)
 	cur := insertAt
-	if len(payload) > 0 && !slices.Contains(payload, '\n') {
+	if res.CursorAfter {
+		cur = insertAt + len(payload)
+	} else if len(payload) > 0 && !slices.Contains(payload, '\n') {
 		cur = insertAt + len(payload) - 1
 	}
 	return ApplyResult{Text: newText, Cursor: ClampNormal(newText, cur)}
@@ -175,9 +188,13 @@ func applyVisualPaste(res Result, text []rune, reg Register, cnt int) ApplyResul
 		}
 		body := []rune(repeatLinewiseBody(reg.Text, cnt))
 		newText := replaceSpan(text, ls, le, body)
+		cur := FirstNonBlank(newText, ls)
+		if res.CursorAfter {
+			cur = afterPastedLine(newText, ls+len(body))
+		}
 		return ApplyResult{
 			Text:   newText,
-			Cursor: ClampNormal(newText, FirstNonBlank(newText, ls)),
+			Cursor: ClampNormal(newText, cur),
 			Yanked: replaced,
 		}
 	}
@@ -191,16 +208,22 @@ func applyVisualPaste(res Result, text []rune, reg Register, cnt int) ApplyResul
 		body := repeatLinewiseBody(reg.Text, cnt)
 		payload := []rune("\n" + body + "\n")
 		newText := replaceSpan(text, start, end, payload)
+		cur := FirstNonBlank(newText, start+1)
+		if res.CursorAfter {
+			cur = afterPastedLine(newText, start+len(payload)-1)
+		}
 		return ApplyResult{
 			Text:   newText,
-			Cursor: ClampNormal(newText, FirstNonBlank(newText, start+1)),
+			Cursor: ClampNormal(newText, cur),
 			Yanked: replaced,
 		}
 	}
 	payload := []rune(strings.Repeat(reg.Text, cnt))
 	newText := replaceSpan(text, start, end, payload)
 	cur := start
-	if len(payload) > 0 && !slices.Contains(payload, '\n') {
+	if res.CursorAfter {
+		cur = start + len(payload)
+	} else if len(payload) > 0 && !slices.Contains(payload, '\n') {
 		cur = start + len(payload) - 1
 	}
 	return ApplyResult{
@@ -208,6 +231,13 @@ func applyVisualPaste(res Result, text []rune, reg Register, cnt int) ApplyResul
 		Cursor: ClampNormal(newText, cur),
 		Yanked: replaced,
 	}
+}
+
+func afterPastedLine(text []rune, pastedEnd int) int {
+	if pastedEnd < len(text) {
+		return pastedEnd + 1
+	}
+	return LineStart(text, pastedEnd)
 }
 
 func repeatLinewiseBody(raw string, cnt int) string {
@@ -347,6 +377,30 @@ func applyJoin(text []rune, cursor int, r Range) ApplyResult {
 			joined = append(joined, ' ')
 		}
 		joined = append(joined, trimmed...)
+	}
+
+	newText := make([]rune, 0, ls+len(joined)+(len(text)-le))
+	newText = append(newText, text[:ls]...)
+	newText = append(newText, joined...)
+	newText = append(newText, text[le:]...)
+	return ApplyResult{Text: newText, Cursor: ClampNormal(newText, lastJoinPos)}
+}
+
+func applyJoinRaw(text []rune, cursor int, r Range) ApplyResult {
+	if len(text) == 0 {
+		return ApplyResult{Text: text, Cursor: 0, Empty: true}
+	}
+	ls, le := expandLinewiseBounds(text, r)
+	lines := splitRuneLines(text[ls:le])
+	if len(lines) <= 1 {
+		return ApplyResult{Text: text, Cursor: cursor, Empty: true}
+	}
+
+	joined := slices.Clone(lines[0])
+	lastJoinPos := ls + len(joined)
+	for _, next := range lines[1:] {
+		lastJoinPos = ls + len(joined)
+		joined = append(joined, next...)
 	}
 
 	newText := make([]rune, 0, ls+len(joined)+(len(text)-le))

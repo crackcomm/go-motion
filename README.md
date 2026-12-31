@@ -184,7 +184,7 @@ These are tracked as known limitations. Contributions welcome.
 | Named registers         | `"`, `0-9`, `a-z`                           | Not implemented |
 | Macros                  | `q`, `@`                                    | Not implemented |
 
-Implemented beyond core motions: `h`/`j`/`k`/`l`, `i`/`I`/`a`/`A`/`o`/`O`/`s`/`S`, `x`/`X`/`D`/`C`/`Y`, `r`, `J`, `~`, `gu`/`gU`, `>`/`<`, visual char/line (`v`/`V`/`o`/`gv`), `p`/`P` paste with `Register{Text, Type}`, history snapshots and undo/redo (`u`/`Ctrl-r`), sticky column (`curswant`), and dot repeat (`.`).
+Implemented beyond core motions: `h`/`j`/`k`/`l`, `gj`/`gk`/`g0`/`g$`/`g^`/`gI`, `i`/`I`/`a`/`A`/`o`/`O`/`s`/`S`, `x`/`X`/`D`/`C`/`Y`, `r`, `J`/`gJ`, `~`/`g~`, `gu`/`gU`, `>`/`<`, visual char/line (`v`/`V`/`o`/`gv`, including visual `gu`/`gU`/`g~`/`gJ`/`gp`/`gP`), `p`/`P`/`gp`/`gP` paste with `Register{Text, Type}`, history snapshots and undo/redo (`u`/`Ctrl-r`), sticky column (`curswant`), and dot repeat (`.`).
 
 ## Design Notes
 

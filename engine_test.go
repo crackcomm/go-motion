@@ -2582,3 +2582,84 @@ func TestEngineDotRepeat(t *testing.T) {
 		}
 	})
 }
+
+func TestEngineGCommands(t *testing.T) {
+	run := func(name, input string, pos int, reg Register, seq, wantText string, wantCur int) {
+		t.Run(name, func(t *testing.T) {
+			var e Engine
+			text := []rune(input)
+			cur := pos
+			for _, k := range seq {
+				r := e.Process(text, cur, Key(k))
+				switch r.Kind {
+				case ResultNavigate, ResultInsert:
+					cur = r.Cursor
+				case ResultExecute:
+					var ar ApplyResult
+					if r.Op == OpPasteAfter || r.Op == OpPasteBefore {
+						ar = ApplyPaste(r, text, cur, reg)
+					} else {
+						ar = Apply(r, text, cur)
+					}
+					if ar.Yanked.Text != "" && !r.KeepRegister {
+						reg = ar.Yanked
+					}
+					text = ar.Text
+					cur = ar.Cursor
+				}
+			}
+			if string(text) != wantText || cur != wantCur {
+				t.Errorf("%s: got (%q, %d), want (%q, %d)", seq, string(text), cur, wantText, wantCur)
+			}
+		})
+	}
+
+	var empty Register
+	run("gj normal", "abcdef\n123456", 3, empty, "gj", "abcdef\n123456", 10)
+	run("gk normal", "abcdef\n123456", 10, empty, "gk", "abcdef\n123456", 3)
+	run("2gj", "a\nb\nc\nd", 0, empty, "2gj", "a\nb\nc\nd", 4)
+	run("dgj charwise", "abcdef\n123456", 2, empty, "dgj", "ab3456", 2)
+	run("dgk charwise", "abcdef\n123456", 9, empty, "dgk", "ab3456", 2)
+	run("g0", "  hello", 5, empty, "g0", "  hello", 0)
+	run("g$", "  hello  ", 0, empty, "g$", "  hello  ", 8)
+	run("g^", "  hello  ", 5, empty, "g^", "  hello  ", 2)
+	run("gI", "  hello", 5, empty, "gI", "  hello", 0)
+	run("gJ normal", "hello\n  world", 0, empty, "gJ", "hello  world", 5)
+	run("3gJ", "a\n b\n  c\nd", 0, empty, "3gJ", "a b  c\nd", 3)
+	run("VjgJ", "hello\n  world\nx", 0, empty, "VjgJ", "hello  world\nx", 5)
+	run("g~w", "Hello World", 0, empty, "g~w", "hELLO World", 0)
+	run("g~~", "  Hello", 4, empty, "g~~", "  hELLO", 2)
+	run("g~iw", "hElLo world", 1, empty, "g~iw", "HeLlO world", 0)
+	run("gp charwise", "abcd", 0, empty, "ylgp", "aabcd", 2)
+	run("gP charwise", "abcd", 1, empty, "ylgP", "abbcd", 2)
+	run("gp linewise", "a\nb\nc", 0, empty, "yygp", "a\na\nb\nc", 4)
+	run("gP linewise", "a\nb\nc", 2, empty, "yygP", "a\nb\nb\nc", 4)
+	run("vgjd", "abcdef\n123456", 2, empty, "vgjd", "ab456", 2)
+	run("Vgjd", "abcdef\n123456\nxyz", 2, empty, "Vgjd", "xyz", 0)
+	run("v2lgu", "HELLO", 0, empty, "v2lgu", "helLO", 0)
+	run("v2lgU", "hello", 0, empty, "v2lgU", "HELlo", 0)
+	run("v2lg~", "HeLLo", 0, empty, "v2lg~", "hElLo", 0)
+	run("dot repeat gJ", "a\n b\n  c", 0, empty, "gJ.", "a b  c", 3)
+	run("dot repeat g~w", "Hello World", 0, empty, "g~ww.", "hELLO wORLD", 6)
+	run("dot repeat g~~", "a\nb", 0, empty, "g~~j.", "A\nB", 2)
+	run("dot repeat gp", "ab", 0, empty, "ylgp.", "aaba", 3)
+
+	// gI with FinishInsert and dot repeat
+	var e Engine
+	text := []rune("  a\n  b")
+	r := e.Process(text, 2, 'g')
+	if r.Kind != ResultNone {
+		t.Fatalf("g: got %+v", r)
+	}
+	r = e.Process(text, 2, 'I')
+	if r.Kind != ResultInsert || r.Cursor != 0 || !r.Insert {
+		t.Fatalf("gI: got %+v, want ResultInsert at 0", r)
+	}
+	text = []rune("X  a\n  b")
+	e.FinishInsert("X")
+	r = e.Process(text, 7, '.')
+	ar := Apply(r, text, 7)
+	if r.Insert || string(ar.Text) != "X  a\nX  b" {
+		t.Errorf("gI. on line 2: got %q, want %q", string(ar.Text), "X  a\nX  b")
+	}
+}
