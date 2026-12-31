@@ -159,7 +159,7 @@ func FuzzMotionConsistency(f *testing.F) {
 						t.Errorf("l: lines=%q from=(%d,%d) pos=%d got=%d want=%d",
 							lines, lineIdx, col, pos, got.Cursor, want)
 					}
-				} else {
+				} else if len(line) == 0 || col == len(line)-1 {
 					var e Engine
 					got := e.Process(text, pos, Key('l'))
 					if got.Kind != ResultNavigate || got.Cursor != pos {

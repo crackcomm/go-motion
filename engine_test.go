@@ -422,17 +422,48 @@ func TestEngineEscapeCancels(t *testing.T) {
 	}
 }
 
-func TestEngineIgnoresInsertKeys(t *testing.T) {
+func TestEngineInsertCommands(t *testing.T) {
 	var e Engine
-	text := []rune("hello")
-	// Keys like 'i' should not be consumed (return ResultNone)
-	result := e.Process(text, 0, Key('i'))
-	if result.Kind != ResultNone {
-		t.Errorf("i in idle: got Kind=%d, want ResultNone", result.Kind)
+	// i / I / a / A
+	if r := e.Process([]rune("  hello"), 4, 'i'); r.Kind != ResultInsert || r.Cursor != 4 || !r.Insert {
+		t.Errorf("i: got %+v", r)
 	}
-	// After processing 'i', the engine should still be idle
-	if e.state != stIdle {
-		t.Errorf("after i: state=%d, want stIdle", e.state)
+	if r := e.Process([]rune("  hello"), 5, 'I'); r.Kind != ResultInsert || r.Cursor != 2 || !r.Insert {
+		t.Errorf("I: got %+v, want cursor 2", r)
+	}
+	if r := e.Process([]rune("   "), 0, 'I'); r.Kind != ResultInsert || r.Cursor != 3 || !r.Insert {
+		t.Errorf("I whitespace-only: got %+v, want cursor 3", r)
+	}
+	if r := e.Process([]rune("hello"), 1, 'a'); r.Kind != ResultInsert || r.Cursor != 2 || !r.Insert {
+		t.Errorf("a: got %+v, want cursor 2", r)
+	}
+	if r := e.Process([]rune("a\n\nb"), 2, 'a'); r.Kind != ResultInsert || r.Cursor != 2 || !r.Insert {
+		t.Errorf("a on empty line: got %+v, want cursor 2", r)
+	}
+	if r := e.Process([]rune("hello\nworld"), 1, 'A'); r.Kind != ResultInsert || r.Cursor != 5 || !r.Insert {
+		t.Errorf("A: got %+v, want cursor 5", r)
+	}
+	// o / O preserve indentation
+	r := e.Process([]rune("  hello\nworld"), 4, 'o')
+	ar := Apply(r, []rune("  hello\nworld"), 4)
+	if string(ar.Text) != "  hello\n  \nworld" || ar.Cursor != 10 || !ar.Insert {
+		t.Errorf("o: text=%q cur=%d insert=%v", string(ar.Text), ar.Cursor, ar.Insert)
+	}
+	r = e.Process([]rune("  hello\nworld"), 4, 'O')
+	ar = Apply(r, []rune("  hello\nworld"), 4)
+	if string(ar.Text) != "  \n  hello\nworld" || ar.Cursor != 2 || !ar.Insert {
+		t.Errorf("O: text=%q cur=%d insert=%v", string(ar.Text), ar.Cursor, ar.Insert)
+	}
+	// s / S
+	r = e.Process([]rune("hello"), 1, 's')
+	ar = Apply(r, []rune("hello"), 1)
+	if string(ar.Text) != "hllo" || ar.Cursor != 1 || !ar.Insert {
+		t.Errorf("s: text=%q cur=%d insert=%v", string(ar.Text), ar.Cursor, ar.Insert)
+	}
+	r = e.Process([]rune("  hello\nworld"), 4, 'S')
+	ar = Apply(r, []rune("  hello\nworld"), 4)
+	if string(ar.Text) != "  \nworld" || ar.Cursor != 2 || !ar.Insert {
+		t.Errorf("S: text=%q cur=%d insert=%v", string(ar.Text), ar.Cursor, ar.Insert)
 	}
 }
 
@@ -468,11 +499,11 @@ func TestEngineCountWithOperator(t *testing.T) {
 func TestEngineGG(t *testing.T) {
 	var e Engine
 	text := []rune("line1\nline2\nline3")
-	// gg from line 2
+	// gg from line 2 col 2 preserves column (neovim startofline=false)
 	e.Process(text, 8, Key('g'))
 	result := e.Process(text, 8, Key('g'))
-	if result.Kind != ResultNavigate || result.Cursor != 0 {
-		t.Errorf("gg: got Kind=%d Cursor=%d, want Navigate(%d)", result.Kind, result.Cursor, 0)
+	if result.Kind != ResultNavigate || result.Cursor != 2 {
+		t.Errorf("gg: got Kind=%d Cursor=%d, want Navigate(2)", result.Kind, result.Cursor)
 	}
 }
 
@@ -683,9 +714,9 @@ func TestHorizontalMotionOnEmptyLine(t *testing.T) {
 	t.Run("l on trailing empty line", func(t *testing.T) {
 		text := []rune("a\n")
 		var e Engine
-		got := e.Process(text, 1, Key('l'))
-		if got.Kind != ResultNavigate || got.Cursor != 1 {
-			t.Errorf("l from trailing empty line pos 1: cursor=%d, want 1", got.Cursor)
+		got := e.Process(text, 2, Key('l'))
+		if got.Kind != ResultNavigate || got.Cursor != 2 {
+			t.Errorf("l from trailing empty line pos 2: cursor=%d, want 2", got.Cursor)
 		}
 	})
 	// l on a content line still works normally.
@@ -712,35 +743,31 @@ func TestVerticalMotionColPreservationEmptyLines(t *testing.T) {
 	t.Run("j preserves col past empty line", func(t *testing.T) {
 		text := []rune("abc\n\nxy")
 		// a=0 b=1 c=2 \n=3 \n=4 x=5 y=6
-		// From 'c' (pos 2, col 2), j goes to first empty line (pos 4).
-		// col 2 on empty line clamps to 0.
 		var e Engine
 		got := e.Process(text, 2, Key('j'))
 		if got.Cursor != 4 {
 			t.Errorf("j from col 2 -> empty line: cursor=%d, want 4", got.Cursor)
 		}
-		// j again: col preserved as 0 (already clamped on empty),
-		// so lands on 'x' at col 0 of "xy" (pos 5).
+		// j again: sticky col 2 clamps to 'y' (col 1, pos 6) on "xy" (neovim curswant).
 		e.Reset()
 		got = e.Process(text, 4, Key('j'))
-		if got.Cursor != 5 {
-			t.Errorf("j from empty line to content: cursor=%d, want 5", got.Cursor)
+		if got.Cursor != 6 {
+			t.Errorf("j from empty line to content: cursor=%d, want 6", got.Cursor)
 		}
 	})
 	t.Run("k preserves col across empty lines", func(t *testing.T) {
 		text := []rune("ab\n\nxyz")
 		// a=0 b=1 \n=2 \n=3 x=4 y=5 z=6
-		// From 'z' (pos 6, col 2), k up to empty line (pos 3), col clamped to 0.
 		var e Engine
 		got := e.Process(text, 6, Key('k'))
 		if got.Cursor != 3 {
 			t.Errorf("k from col 2 -> empty line: cursor=%d, want 3", got.Cursor)
 		}
-		// k again: col 0, lands on 'a' at col 0 of "ab" (pos 0).
+		// k again: sticky col 2 clamps to 'b' (col 1, pos 1) on "ab" (neovim curswant).
 		e.Reset()
 		got = e.Process(text, 3, Key('k'))
-		if got.Cursor != 0 {
-			t.Errorf("k from empty line -> content: cursor=%d, want 0", got.Cursor)
+		if got.Cursor != 1 {
+			t.Errorf("k from empty line -> content: cursor=%d, want 1", got.Cursor)
 		}
 	})
 }
@@ -1979,14 +2006,14 @@ func TestEngineC(t *testing.T) {
 			text:  []rune("hello world"),
 			pos:   2,
 			count: 1,
-			want:  Result{Kind: ResultExecute, Op: OpChange, Range: Range{Start: 2, End: 11}, Insert: true},
+			want:  Result{Kind: ResultExecute, Op: OpChange, Range: Range{Start: 2, End: 11}, Cursor: 2, Insert: true},
 		},
 		{
 			desc:  "C from start of line",
 			text:  []rune("hello\nworld"),
 			pos:   6,
 			count: 1,
-			want:  Result{Kind: ResultExecute, Op: OpChange, Range: Range{Start: 6, End: 11}, Insert: true},
+			want:  Result{Kind: ResultExecute, Op: OpChange, Range: Range{Start: 6, End: 11}, Cursor: 6, Insert: true},
 		},
 	}
 
@@ -2017,14 +2044,14 @@ func TestEngineY(t *testing.T) {
 			text:  []rune("hello world"),
 			pos:   2,
 			count: 1,
-			want:  Result{Kind: ResultExecute, Op: OpYank, Range: Range{Start: 2, End: 11}, Insert: false},
+			want:  Result{Kind: ResultExecute, Op: OpYank, Range: Range{Start: 2, End: 11}, Cursor: 2, Insert: false},
 		},
 		{
 			desc:  "Y from start of line",
 			text:  []rune("hello\nworld"),
 			pos:   6,
 			count: 1,
-			want:  Result{Kind: ResultExecute, Op: OpYank, Range: Range{Start: 6, End: 11}, Insert: false},
+			want:  Result{Kind: ResultExecute, Op: OpYank, Range: Range{Start: 6, End: 11}, Cursor: 6, Insert: false},
 		},
 	}
 
@@ -2166,5 +2193,99 @@ func TestEngineOperatorRegressions(t *testing.T) {
 				t.Errorf("%s: got %+v, want ResultNone", c.name, r)
 			}
 		})
+	}
+}
+
+func TestEngineStickyColumn(t *testing.T) {
+	var e Engine
+	text := []rune("abcdef\n\n123456")
+	cur := 4 // 'e'
+	cur = e.Process(text, cur, 'j').Cursor
+	if cur != 7 {
+		t.Fatalf("j to empty: cur=%d, want 7", cur)
+	}
+	cur = e.Process(text, cur, 'j').Cursor
+	if cur != 12 {
+		t.Fatalf("j past empty: cur=%d, want 12 ('5')", cur)
+	}
+
+	e.Reset()
+	e.ClearDesiredCol()
+	text = []rune("ab\n12345\ncd")
+	cur = e.Process(text, 0, '$').Cursor
+	if cur != 1 {
+		t.Fatalf("$ on ab: cur=%d, want 1", cur)
+	}
+	cur = e.Process(text, cur, 'j').Cursor
+	if cur != 7 {
+		t.Fatalf("j after $: cur=%d, want 7 ('5')", cur)
+	}
+	cur = e.Process(text, cur, 'j').Cursor
+	if cur != 10 {
+		t.Fatalf("j after $ to cd: cur=%d, want 10 ('d')", cur)
+	}
+
+	e.Reset()
+	e.ClearDesiredCol()
+	text = []rune("  hello\n  world")
+	cur = e.Process(text, 4, 'G').Cursor
+	if cur != 12 {
+		t.Fatalf("G sticky col: cur=%d, want 12", cur)
+	}
+	e.Process(text, cur, 'g')
+	cur = e.Process(text, cur, 'g').Cursor
+	if cur != 4 {
+		t.Fatalf("gg sticky col: cur=%d, want 4", cur)
+	}
+}
+
+func TestEngineReplaceJoinCaseIndent(t *testing.T) {
+	applySeq := func(name, input string, pos int, seq string, wantText string, wantCur int) {
+		t.Run(name, func(t *testing.T) {
+			var e Engine
+			text := []rune(input)
+			var r Result
+			for _, k := range seq {
+				r = e.Process(text, pos, Key(k))
+			}
+			if r.Kind != ResultExecute {
+				t.Fatalf("%s: got %+v, want ResultExecute", seq, r)
+			}
+			ar := Apply(r, text, pos)
+			if string(ar.Text) != wantText || ar.Cursor != wantCur {
+				t.Errorf("%s: got (%q, %d), want (%q, %d)", seq, string(ar.Text), ar.Cursor, wantText, wantCur)
+			}
+		})
+	}
+
+	applySeq("r single", "hello", 1, "ra", "hallo", 1)
+	applySeq("3r multi", "hello", 1, "3ra", "haaao", 3)
+	applySeq("J normal", "hello\n  world", 0, "J", "hello world", 5)
+	applySeq("J trailing space", "hello \n  world", 0, "J", "hello world", 6)
+	applySeq("J empty next", "hello\n", 0, "J", "hello", 4)
+	applySeq("J empty cur", "\nhello", 0, "J", "hello", 0)
+	applySeq("3J", "a\nb\nc\nd", 0, "3J", "a b c\nd", 3)
+	applySeq("~ single", "hello", 0, "~", "Hello", 1)
+	applySeq("3~", "hello", 0, "3~", "HELlo", 3)
+	applySeq("gUiw", "hello world", 1, "gUiw", "HELLO world", 0)
+	applySeq("guu", "  HELLO", 4, "guu", "  hello", 2)
+	applySeq(">>", "hello\nworld", 2, ">>", "  hello\nworld", 2)
+	applySeq(">> empty", "\nworld", 0, ">>", "\nworld", 0)
+	applySeq("<< 2 spaces", "  hello", 4, "<<", "hello", 0)
+	applySeq("<< 1 space", " hello", 3, "<<", "hello", 0)
+	applySeq(">j skips empty", "a\n\nb", 0, ">2j", "  a\n\n  b", 2)
+
+	// 10r past EOL and r on empty line are no-ops
+	var e Engine
+	var r Result
+	for _, k := range "10ra" {
+		r = e.Process([]rune("hello"), 3, Key(k))
+	}
+	if r.Kind != ResultNone {
+		t.Errorf("10ra past eol: got %+v, want ResultNone", r)
+	}
+	e.Process([]rune("a\n\nb"), 2, 'r')
+	if r = e.Process([]rune("a\n\nb"), 2, 'x'); r.Kind != ResultNone {
+		t.Errorf("rx on empty line: got %+v, want ResultNone", r)
 	}
 }

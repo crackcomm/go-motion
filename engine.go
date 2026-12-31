@@ -1,5 +1,7 @@
 package motion
 
+import "math"
+
 // record appends a key to the pending status buffer.
 func (e *Engine) record(r rune) {
 	e.pending = append(e.pending, r)
@@ -80,10 +82,11 @@ type engineState int
 
 const (
 	stIdle    engineState = iota // waiting for first key
-	stOp                         // operator (d/c/y) pending, waiting for motion/textobj
+	stOp                         // operator (d/c/y/>/</gu/gU) pending, waiting for motion/textobj
 	stG                          // g prefix pending
 	stTextObj                    // i or a pressed after operator, waiting for delimiter
 	stChar                       // f/t/F/T pressed, waiting for target character
+	stReplace                    // r pressed, waiting for replacement character
 )
 
 // Engine is a vim key sequence composition state machine.
@@ -102,8 +105,19 @@ type Engine struct {
 	lastDir  int // 1 or -1
 	lastTill bool
 
+	// Sticky column for vertical motions (j, k, gg, G).
+	hasDesiredCol bool
+	desiredCol    int
+
 	// Pending key buffer for Status() display.
 	pending []rune
+}
+
+// ClearDesiredCol resets the remembered column used by j/k/gg/G.
+// Callers should invoke this after external cursor edits (such as leaving insert mode or undo).
+func (e *Engine) ClearDesiredCol() {
+	e.hasDesiredCol = false
+	e.desiredCol = 0
 }
 
 func (e *Engine) effectiveCount() int {
@@ -196,6 +210,9 @@ func (e *Engine) Process(text []rune, cursor int, key Key) Result {
 
 	case stChar:
 		return e.handleChar(text, cursor, r, cnt)
+
+	case stReplace:
+		return e.handleReplace(text, cursor, r, cnt)
 	}
 
 	return Result{Kind: ResultNone}
@@ -328,8 +345,84 @@ func (e *Engine) handleIdle(text []rune, cursor int, r rune, cnt int) Result {
 		e.state = stG
 		return Result{Kind: ResultNone}
 
+	case 'i':
+		e.Reset()
+		e.ClearDesiredCol()
+		return Result{Kind: ResultInsert, Cursor: cursor, Insert: true}
+	case 'I':
+		e.Reset()
+		e.ClearDesiredCol()
+		ls, _ := lineBounds(text, cursor)
+		return Result{Kind: ResultInsert, Cursor: ls + len(lineIndent(text, ls)), Insert: true}
+	case 'a':
+		e.Reset()
+		e.ClearDesiredCol()
+		c := cursor
+		if c < len(text) && text[c] != '\n' {
+			c++
+		}
+		return Result{Kind: ResultInsert, Cursor: c, Insert: true}
+	case 'A':
+		e.Reset()
+		e.ClearDesiredCol()
+		_, le := lineBounds(text, cursor)
+		return Result{Kind: ResultInsert, Cursor: le, Insert: true}
+	case 'o':
+		e.Reset()
+		e.ClearDesiredCol()
+		return Result{Kind: ResultExecute, Op: OpOpenBelow, Cursor: cursor, Insert: true}
+	case 'O':
+		e.Reset()
+		e.ClearDesiredCol()
+		return Result{Kind: ResultExecute, Op: OpOpenAbove, Cursor: cursor, Insert: true}
+	case 's':
+		e.Reset()
+		e.ClearDesiredCol()
+		ls, le := lineBounds(text, cursor)
+		if ls == le || cursor >= le {
+			return Result{Kind: ResultExecute, Op: OpChange, Range: Range{Start: cursor, End: cursor}, Insert: true}
+		}
+		return Result{Kind: ResultExecute, Op: OpChange, Range: Range{Start: cursor, End: min(cursor+cnt, le)}, Insert: true}
+	case 'S':
+		e.ClearDesiredCol()
+		return e.lineOp(text, cursor, OpChange, cnt)
+	case 'r':
+		e.record('r')
+		e.state = stReplace
+		return Result{Kind: ResultNone}
+	case 'J':
+		e.Reset()
+		e.ClearDesiredCol()
+		srcLine := LineStart(text, cursor)
+		destLine := moveLineStart(text, cursor, max(cnt-1, 1))
+		if destLine == srcLine {
+			return Result{Kind: ResultNone}
+		}
+		_, le := lineBounds(text, destLine)
+		return Result{Kind: ResultExecute, Op: OpJoin, Range: Range{Start: srcLine, End: le, Linewise: true}}
+	case '~':
+		e.Reset()
+		e.ClearDesiredCol()
+		ls, le := lineBounds(text, cursor)
+		if ls == le || cursor >= le {
+			return Result{Kind: ResultNone}
+		}
+		end := min(cursor+cnt, le)
+		return Result{Kind: ResultExecute, Op: OpToggleCase, Range: Range{Start: cursor, End: end}, Cursor: min(end, le-1)}
+	case '>':
+		e.record('>')
+		e.state = stOp
+		e.op = OpIndent
+		return Result{Kind: ResultNone}
+	case '<':
+		e.record('<')
+		e.state = stOp
+		e.op = OpDedent
+		return Result{Kind: ResultNone}
+
 	case 'x':
 		e.Reset()
+		e.ClearDesiredCol()
 		start, end := lineBounds(text, cursor)
 		if start == end || cursor >= end {
 			return Result{Kind: ResultNone}
@@ -338,6 +431,7 @@ func (e *Engine) handleIdle(text []rune, cursor int, r rune, cnt int) Result {
 
 	case 'X':
 		e.Reset()
+		e.ClearDesiredCol()
 		start, _ := lineBounds(text, cursor)
 		if cursor <= start {
 			return Result{Kind: ResultNone}
@@ -365,6 +459,18 @@ func (e *Engine) handleOp(text []rune, cursor int, r rune, cnt int) Result {
 
 	case r == 'y' && e.op == OpYank:
 		return e.lineOp(text, cursor, OpYank, cnt)
+
+	case r == '>' && e.op == OpIndent:
+		return e.lineOp(text, cursor, OpIndent, cnt)
+
+	case r == '<' && e.op == OpDedent:
+		return e.lineOp(text, cursor, OpDedent, cnt)
+
+	case r == 'u' && e.op == OpLowerCase:
+		return e.lineOp(text, cursor, OpLowerCase, cnt)
+
+	case r == 'U' && e.op == OpUpperCase:
+		return e.lineOp(text, cursor, OpUpperCase, cnt)
 
 		// Text objects: i/a after operator.
 	case r == 'i':
@@ -470,6 +576,7 @@ func (e *Engine) handleOp(text []rune, cursor int, r rune, cnt int) Result {
 func (e *Engine) lineOp(text []rune, cursor int, op Op, count int) Result {
 	n := len(text)
 	e.Reset()
+	e.ClearDesiredCol()
 	if n == 0 {
 		if op == OpChange {
 			return Result{
@@ -502,7 +609,7 @@ func (e *Engine) lineOp(text []rune, cursor int, op Op, count int) Result {
 func (e *Engine) handleG(text []rune, cursor int, r rune, cnt int) Result {
 	switch r {
 	case 'g':
-		// gg: go to line N (or line 1 if no count).
+		// gg: go to line N (or line 1 if no count), preserving sticky column.
 		line := 1
 		if e.hasExplicitCount() {
 			line = cnt
@@ -510,7 +617,7 @@ func (e *Engine) handleG(text []rune, cursor int, r rune, cnt int) Result {
 		if e.op != OpNone {
 			return e.execute(text, cursor, motionGG, line)
 		}
-		pos := MoveToLine(text, line)
+		pos := e.moveToLineSticky(text, cursor, line)
 		e.Reset()
 		return Result{Kind: ResultNavigate, Cursor: pos}
 
@@ -530,11 +637,21 @@ func (e *Engine) handleG(text []rune, cursor int, r rune, cnt int) Result {
 		}
 		return e.navigateMotion(text, cursor, motionGe, cnt)
 
-		// g-prefixed operators: gu / gU.
-		// Not yet implemented — return the operator to the caller
-		// so it can handle it, rather than silently doing the wrong thing.
 	case 'u':
+		if e.op == OpNone {
+			e.record('u')
+			e.state = stOp
+			e.op = OpLowerCase
+			return Result{Kind: ResultNone}
+		}
+		return e.cancel()
 	case 'U':
+		if e.op == OpNone {
+			e.record('U')
+			e.state = stOp
+			e.op = OpUpperCase
+			return Result{Kind: ResultNone}
+		}
 		return e.cancel()
 	}
 
@@ -574,6 +691,7 @@ func (e *Engine) handleTextObj(text []rune, cursor int, r rune) Result {
 	rng := resolveTextObjRange(text, cursor, e.kind, delim)
 	op := e.op
 	e.Reset()
+	e.ClearDesiredCol()
 	if rng.Start == rng.End {
 		// Empty range — no-op.
 		return Result{Kind: ResultNone}
@@ -582,6 +700,7 @@ func (e *Engine) handleTextObj(text []rune, cursor int, r rune) Result {
 		Kind:   ResultExecute,
 		Op:     op,
 		Range:  rng,
+		Cursor: rng.Start,
 		Insert: op == OpChange,
 	}
 }
@@ -686,16 +805,80 @@ func (e *Engine) handleChar(text []rune, cursor int, r rune, cnt int) Result {
 	return e.navigateChar(text, cursor, ch, e.lastDir, e.lastTill, cnt)
 }
 
+func (e *Engine) handleReplace(text []rune, cursor int, r rune, cnt int) Result {
+	e.Reset()
+	e.ClearDesiredCol()
+	ls, le := lineBounds(text, cursor)
+	if ls == le || cursor+cnt > le {
+		return Result{Kind: ResultNone}
+	}
+	return Result{
+		Kind:   ResultExecute,
+		Op:     OpReplace,
+		Range:  Range{Start: cursor, End: cursor + cnt},
+		Char:   r,
+		Cursor: cursor + cnt - 1,
+	}
+}
+
+func (e *Engine) moveToLineSticky(text []rune, cursor int, line int) int {
+	if len(text) == 0 {
+		return 0
+	}
+	if !e.hasDesiredCol {
+		e.desiredCol = max(cursor-LineStart(text, cursor), 0)
+		e.hasDesiredCol = true
+	}
+	var lineStart int
+	if line <= 0 {
+		lineStart = MoveToEndOfBuffer(text)
+	} else {
+		lineStart = MoveToLine(text, line)
+	}
+	return applyDesiredCol(text, lineStart, e.desiredCol)
+}
+
+func applyDesiredCol(text []rune, lineStart int, desired int) int {
+	if lineStart >= len(text) {
+		return len(text)
+	}
+	lineEnd := LineEnd(text, lineStart)
+	maxCol := max(lineEnd-lineStart, 0)
+	return ClampNormal(text, lineStart+min(desired, maxCol))
+}
+
 // ---------------------------------------------------------------------------
 // Navigation result constructors
 // ---------------------------------------------------------------------------
 
 func (e *Engine) navigateMotion(text []rune, cursor int, mt motionType, cnt int) Result {
-	pos := resolveMotionPos(text, cursor, mt, cnt)
-	n := len(text)
-	if pos > n || (pos == n && n > 0 && text[n-1] != '\n') {
-		pos = n - 1
+	var pos int
+	switch mt {
+	case motionJ:
+		if !e.hasDesiredCol {
+			e.desiredCol = max(cursor-LineStart(text, cursor), 0)
+			e.hasDesiredCol = true
+		}
+		pos = applyDesiredCol(text, moveLineStart(text, cursor, cnt), e.desiredCol)
+	case motionK:
+		if !e.hasDesiredCol {
+			e.desiredCol = max(cursor-LineStart(text, cursor), 0)
+			e.hasDesiredCol = true
+		}
+		pos = applyDesiredCol(text, moveLineStart(text, cursor, -cnt), e.desiredCol)
+	case motionG:
+		pos = e.moveToLineSticky(text, cursor, 0)
+	case motionGG:
+		pos = e.moveToLineSticky(text, cursor, cnt)
+	case motionDollar:
+		e.hasDesiredCol = true
+		e.desiredCol = math.MaxInt
+		pos = resolveMotionPos(text, cursor, mt, cnt)
+	default:
+		e.ClearDesiredCol()
+		pos = resolveMotionPos(text, cursor, mt, cnt)
 	}
+	pos = ClampNormal(text, pos)
 	e.Reset()
 	return Result{
 		Kind:   ResultNavigate,
@@ -709,6 +892,7 @@ func (e *Engine) navigateChar(text []rune, cursor int, ch rune, dir int, till bo
 	if pos < 0 {
 		return Result{Kind: ResultNone}
 	}
+	e.ClearDesiredCol()
 	return Result{
 		Kind:   ResultNavigate,
 		Cursor: pos,
@@ -723,6 +907,18 @@ func (e *Engine) execute(text []rune, cursor int, mt motionType, count int) Resu
 	op := e.op
 	rng := resolveMotionRange(text, cursor, op, mt, count)
 	e.Reset()
+	e.ClearDesiredCol()
+	if op == OpIndent || op == OpDedent {
+		if !rng.Linewise && rng.Start == rng.End {
+			return Result{Kind: ResultNone}
+		}
+		if !rng.Linewise {
+			ls := LineStart(text, rng.Start)
+			_, le := lineBounds(text, max(rng.Start, rng.End-1))
+			rng = Range{Start: ls, End: le, Linewise: true}
+		}
+		return Result{Kind: ResultExecute, Op: op, Range: rng, Count: 1}
+	}
 	if rng.Start == rng.End && !rng.Linewise {
 		if op == OpChange && (mt == motionDollar || mt == motionG_) {
 			return Result{
@@ -738,6 +934,7 @@ func (e *Engine) execute(text []rune, cursor int, mt motionType, count int) Resu
 		Kind:   ResultExecute,
 		Op:     op,
 		Range:  rng,
+		Cursor: rng.Start,
 		Insert: op == OpChange,
 	}
 }
@@ -746,6 +943,7 @@ func (e *Engine) executeChar(text []rune, cursor int, ch rune, dir int, till boo
 	rng := resolveCharRange(text, cursor, ch, dir, till, count)
 	op := e.op
 	e.Reset()
+	e.ClearDesiredCol()
 	if rng.Start == rng.End {
 		return Result{Kind: ResultNone}
 	}
@@ -753,6 +951,7 @@ func (e *Engine) executeChar(text []rune, cursor int, ch rune, dir int, till boo
 		Kind:   ResultExecute,
 		Op:     op,
 		Range:  rng,
+		Cursor: rng.Start,
 		Insert: op == OpChange,
 	}
 }

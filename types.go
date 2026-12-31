@@ -28,10 +28,20 @@ type Register struct {
 type Op int
 
 const (
-	OpNone   Op = iota // no operation (navigation only)
-	OpDelete           // d — delete range
-	OpChange           // c — delete range and enter insert mode
-	OpYank             // y — yank range to register
+	OpNone       Op = iota // no operation (navigation only)
+	OpDelete               // d — delete range
+	OpChange               // c — delete range and enter insert mode
+	OpYank                 // y — yank range to register
+	OpOpenBelow            // o — open line below preserving indent
+	OpOpenAbove            // O — open line above preserving indent
+	OpReplace              // r — replace characters in range with Char
+	OpJoin                 // J — join lines in range
+	OpToggleCase           // ~ — toggle case in range
+	OpLowerCase            // gu — lowercase range
+	OpUpperCase            // gU — uppercase range
+	OpIndent               // > — indent lines in range
+	OpDedent               // < — dedent lines in range
+	OpInsertText           // internal replay op for dot-repeated i/I/a/A
 )
 
 // TextObjKind distinguishes inner ("i") from a ("a") text objects.
@@ -68,17 +78,22 @@ const (
 	ResultNavigate                   // just move cursor to new position
 	ResultExecute                    // execute operator over range
 	ResultCancel                     // cancel pending operation
+	ResultInsert                     // enter insert mode at Cursor without mutating text
 )
 
 // Result is the output of the engine after processing a key.
-// When Kind is ResultNavigate, Cursor holds the new position.
-// When Kind is ResultExecute, Op, Range, and Insert are set.
+// When Kind is ResultNavigate or ResultInsert, Cursor holds the new position.
+// When Kind is ResultExecute, Op, Range, and op-specific fields are set.
 type Result struct {
-	Kind   ResultKind
-	Op     Op
-	Range  Range
-	Cursor int
-	Insert bool
+	Kind         ResultKind
+	Op           Op
+	Range        Range
+	Cursor       int
+	Insert       bool
+	Count        int
+	Char         rune
+	InsertText   string
+	KeepRegister bool
 }
 
 // Key represents a single key press for the composition engine.
@@ -87,4 +102,7 @@ type Result struct {
 type Key rune
 
 // Standard keys used in vim composition.
-const KeyEsc Key = 27
+const (
+	KeyEnter Key = 13
+	KeyEsc   Key = 27
+)

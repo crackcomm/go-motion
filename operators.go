@@ -1,20 +1,13 @@
 package motion
 
-//
-// Operator application
-//
-// ApplyOp modifies the text buffer by applying an operator over a range.
-// It returns the new text, new cursor position, and whether to enter
-// insert mode (for OpChange).
-//
-// The range is always [Start, End) where Start ≤ End.
-//
-// After deletion, the cursor is placed at the range Start.
-// After change, the cursor is placed at the range Start and insert mode
-// is requested.
-// After yank, the text is returned in the YankText field of the result,
-// and cursor stays at its original position.
-//
+import (
+	"slices"
+	"strings"
+	"unicode"
+)
+
+// DefaultShiftWidth is the default indentation width used by OpIndent/OpDedent.
+const DefaultShiftWidth = 2
 
 // ApplyResult describes the result of applying an operator.
 type ApplyResult struct {
@@ -27,18 +20,106 @@ type ApplyResult struct {
 
 // ApplyOp applies operator op over range r in text, starting from cursor position pos.
 func ApplyOp(op Op, text []rune, pos int, r Range) ApplyResult {
+	return Apply(Result{Kind: ResultExecute, Op: op, Range: r}, text, pos)
+}
+
+// Apply executes res against text and cursor using DefaultShiftWidth.
+func Apply(res Result, text []rune, cursor int) ApplyResult {
+	return ApplyWithShiftWidth(res, text, cursor, DefaultShiftWidth)
+}
+
+// ApplyWithShiftWidth executes res against text and cursor using shiftWidth
+// spaces per indent level (falling back to DefaultShiftWidth if <= 0).
+func ApplyWithShiftWidth(res Result, text []rune, cursor int, shiftWidth int) ApplyResult {
+	if shiftWidth <= 0 {
+		shiftWidth = DefaultShiftWidth
+	}
 	n := len(text)
-	if r.Linewise {
-		return applyLinewiseOp(op, text, pos, r)
-	}
+	cursor = max(0, min(cursor, n))
 
-	// Clamp range to valid bounds.
-	start := max(0, min(r.Start, n))
-	end := max(0, min(r.End, n))
-	if start > end {
-		start, end = end, start
-	}
+	switch res.Op {
+	case OpDelete, OpChange, OpYank:
+		var ar ApplyResult
+		if res.Range.Linewise {
+			ar = applyLinewiseOp(res.Op, text, cursor, res.Range)
+		} else {
+			ar = applyCharwiseOp(res.Op, text, cursor, res.Range)
+		}
+		if res.Op == OpChange && res.InsertText != "" {
+			return replayInsert(ar, res.InsertText)
+		}
+		return ar
 
+	case OpOpenBelow:
+		ls, le := lineBounds(text, cursor)
+		indent := lineIndent(text, ls)
+		ins := make([]rune, 0, 1+len(indent))
+		ins = append(ins, '\n')
+		ins = append(ins, indent...)
+		newText := insertSpan(text, le, ins)
+		ar := ApplyResult{Text: newText, Cursor: le + len(ins), Insert: true}
+		if res.InsertText != "" {
+			return replayInsert(ar, res.InsertText)
+		}
+		return ar
+
+	case OpOpenAbove:
+		ls, _ := lineBounds(text, cursor)
+		indent := lineIndent(text, ls)
+		ins := make([]rune, 0, len(indent)+1)
+		ins = append(ins, indent...)
+		ins = append(ins, '\n')
+		newText := insertSpan(text, ls, ins)
+		ar := ApplyResult{Text: newText, Cursor: ls + len(indent), Insert: true}
+		if res.InsertText != "" {
+			return replayInsert(ar, res.InsertText)
+		}
+		return ar
+
+	case OpInsertText:
+		pos := max(0, min(res.Range.Start, n))
+		ins := []rune(res.InsertText)
+		newText := insertSpan(text, pos, ins)
+		cur := pos
+		if len(ins) > 0 {
+			cur = ClampNormal(newText, pos+len(ins)-1)
+		}
+		return ApplyResult{Text: newText, Cursor: cur}
+
+	case OpReplace:
+		start, end := clampOrderedRange(res.Range, n)
+		if start == end {
+			return ApplyResult{Text: text, Cursor: cursor, Empty: true}
+		}
+		newText := slices.Clone(text)
+		changed := false
+		for i := start; i < end; i++ {
+			if newText[i] != '\n' {
+				newText[i] = res.Char
+				changed = true
+			}
+		}
+		if !changed {
+			return ApplyResult{Text: text, Cursor: cursor, Empty: true}
+		}
+		return ApplyResult{Text: newText, Cursor: ClampNormal(newText, res.Cursor)}
+
+	case OpJoin:
+		return applyJoin(text, cursor, res.Range)
+
+	case OpToggleCase, OpLowerCase, OpUpperCase:
+		return applyCase(res, text, cursor)
+
+	case OpIndent, OpDedent:
+		return applyShift(res, text, cursor, shiftWidth)
+
+	default:
+		return ApplyResult{Text: text, Cursor: cursor, Empty: true}
+	}
+}
+
+func applyCharwiseOp(op Op, text []rune, pos int, r Range) ApplyResult {
+	start, end := clampOrderedRange(r, len(text))
 	if start == end {
 		if op == OpChange {
 			return ApplyResult{Text: text, Cursor: start, Insert: true}
@@ -47,7 +128,6 @@ func ApplyOp(op Op, text []rune, pos int, r Range) ApplyResult {
 	}
 
 	yanked := Register{Text: string(text[start:end]), Type: Charwise}
-
 	switch op {
 	case OpDelete:
 		newText := deleteSpan(text, start, end)
@@ -56,7 +136,6 @@ func ApplyOp(op Op, text []rune, pos int, r Range) ApplyResult {
 			Cursor: ClampNormal(newText, start),
 			Yanked: yanked,
 		}
-
 	case OpChange:
 		newText := deleteSpan(text, start, end)
 		return ApplyResult{
@@ -65,14 +144,12 @@ func ApplyOp(op Op, text []rune, pos int, r Range) ApplyResult {
 			Insert: true,
 			Yanked: yanked,
 		}
-
 	case OpYank:
 		return ApplyResult{
 			Text:   text,
 			Cursor: ClampNormal(text, start),
 			Yanked: yanked,
 		}
-
 	default:
 		return ApplyResult{Text: text, Cursor: pos, Empty: true}
 	}
@@ -92,12 +169,7 @@ func applyLinewiseOp(op Op, text []rune, pos int, r Range) ApplyResult {
 		return ApplyResult{Text: text, Cursor: 0, Empty: true}
 	}
 
-	rStart, rEnd := r.Start, r.End
-	if rStart > rEnd {
-		rStart, rEnd = rEnd, rStart
-	}
-	ls, _ := lineBounds(text, rStart)
-	_, le := lineBounds(text, rEnd)
+	ls, le := expandLinewiseBounds(text, r)
 	yanked := Register{Text: string(text[ls:le]) + "\n", Type: Linewise}
 
 	switch op {
@@ -147,9 +219,196 @@ func applyLinewiseOp(op Op, text []rune, pos int, r Range) ApplyResult {
 	}
 }
 
+func applyJoin(text []rune, cursor int, r Range) ApplyResult {
+	if len(text) == 0 {
+		return ApplyResult{Text: text, Cursor: 0, Empty: true}
+	}
+	ls, le := expandLinewiseBounds(text, r)
+	lines := splitRuneLines(text[ls:le])
+	if len(lines) <= 1 {
+		return ApplyResult{Text: text, Cursor: cursor, Empty: true}
+	}
+
+	joined := slices.Clone(lines[0])
+	lastJoinPos := ls + len(joined)
+	for _, next := range lines[1:] {
+		i := 0
+		for i < len(next) && isHorizSpace(next[i]) {
+			i++
+		}
+		trimmed := next[i:]
+		lastJoinPos = ls + len(joined)
+		if len(joined) > 0 && !isHorizSpace(joined[len(joined)-1]) && len(trimmed) > 0 {
+			joined = append(joined, ' ')
+		}
+		joined = append(joined, trimmed...)
+	}
+
+	newText := make([]rune, 0, ls+len(joined)+(len(text)-le))
+	newText = append(newText, text[:ls]...)
+	newText = append(newText, joined...)
+	newText = append(newText, text[le:]...)
+	return ApplyResult{Text: newText, Cursor: ClampNormal(newText, lastJoinPos)}
+}
+
+func applyCase(res Result, text []rune, cursor int) ApplyResult {
+	n := len(text)
+	if n == 0 {
+		return ApplyResult{Text: text, Cursor: 0, Empty: true}
+	}
+	var start, end int
+	if res.Range.Linewise {
+		start, end = expandLinewiseBounds(text, res.Range)
+	} else {
+		start, end = clampOrderedRange(res.Range, n)
+	}
+	if start == end {
+		return ApplyResult{Text: text, Cursor: cursor, Empty: true}
+	}
+
+	newText := slices.Clone(text)
+	for i := start; i < end; i++ {
+		r := newText[i]
+		switch res.Op {
+		case OpToggleCase:
+			if unicode.IsUpper(r) {
+				newText[i] = unicode.ToLower(r)
+			} else if unicode.IsLower(r) {
+				newText[i] = unicode.ToUpper(r)
+			}
+		case OpLowerCase:
+			newText[i] = unicode.ToLower(r)
+		case OpUpperCase:
+			newText[i] = unicode.ToUpper(r)
+		}
+	}
+	newCursor := res.Cursor
+	if res.Range.Linewise {
+		newCursor = FirstNonBlank(newText, start)
+	}
+	return ApplyResult{Text: newText, Cursor: ClampNormal(newText, newCursor)}
+}
+
+func applyShift(res Result, text []rune, cursor int, shiftWidth int) ApplyResult {
+	if len(text) == 0 {
+		return ApplyResult{Text: text, Cursor: 0, Empty: true}
+	}
+	ls, le := expandLinewiseBounds(text, res.Range)
+	cnt := max(res.Count, 1)
+	lines := splitRuneLines(text[ls:le])
+	indentRunes := []rune(strings.Repeat(" ", shiftWidth*cnt))
+
+	outLines := make([][]rune, len(lines))
+	for i, line := range lines {
+		if res.Op == OpIndent {
+			if len(line) == 0 {
+				outLines[i] = line
+				continue
+			}
+			buf := make([]rune, 0, len(indentRunes)+len(line))
+			buf = append(buf, indentRunes...)
+			buf = append(buf, line...)
+			outLines[i] = buf
+			continue
+		}
+		trimmed := line
+		for range cnt {
+			if len(trimmed) == 0 {
+				break
+			}
+			if trimmed[0] == '\t' {
+				trimmed = trimmed[1:]
+				continue
+			}
+			removed := 0
+			for removed < shiftWidth && len(trimmed) > 0 && trimmed[0] == ' ' {
+				trimmed = trimmed[1:]
+				removed++
+			}
+		}
+		outLines[i] = trimmed
+	}
+
+	body := joinRuneLines(outLines)
+	newText := make([]rune, 0, ls+len(body)+(len(text)-le))
+	newText = append(newText, text[:ls]...)
+	newText = append(newText, body...)
+	newText = append(newText, text[le:]...)
+	return ApplyResult{Text: newText, Cursor: ClampNormal(newText, FirstNonBlank(newText, ls))}
+}
+
+func replayInsert(ar ApplyResult, insertText string) ApplyResult {
+	ins := []rune(insertText)
+	newText := insertSpan(ar.Text, ar.Cursor, ins)
+	cur := ar.Cursor
+	if len(ins) > 0 {
+		cur = ClampNormal(newText, ar.Cursor+len(ins)-1)
+	}
+	return ApplyResult{
+		Text:   newText,
+		Cursor: cur,
+		Yanked: ar.Yanked,
+	}
+}
+
+func expandLinewiseBounds(text []rune, r Range) (int, int) {
+	rStart, rEnd := r.Start, r.End
+	if rStart > rEnd {
+		rStart, rEnd = rEnd, rStart
+	}
+	ls, _ := lineBounds(text, rStart)
+	_, le := lineBounds(text, rEnd)
+	return ls, le
+}
+
+func clampOrderedRange(r Range, n int) (int, int) {
+	start := max(0, min(r.Start, n))
+	end := max(0, min(r.End, n))
+	if start > end {
+		start, end = end, start
+	}
+	return start, end
+}
+
 func deleteSpan(text []rune, start, end int) []rune {
 	newText := make([]rune, 0, len(text)-(end-start))
 	newText = append(newText, text[:start]...)
 	newText = append(newText, text[end:]...)
 	return newText
+}
+
+func insertSpan(text []rune, pos int, ins []rune) []rune {
+	newText := make([]rune, 0, len(text)+len(ins))
+	newText = append(newText, text[:pos]...)
+	newText = append(newText, ins...)
+	newText = append(newText, text[pos:]...)
+	return newText
+}
+
+func splitRuneLines(s []rune) [][]rune {
+	var lines [][]rune
+	start := 0
+	for i, r := range s {
+		if r == '\n' {
+			lines = append(lines, s[start:i])
+			start = i + 1
+		}
+	}
+	lines = append(lines, s[start:])
+	return lines
+}
+
+func joinRuneLines(lines [][]rune) []rune {
+	total := max(len(lines)-1, 0)
+	for _, l := range lines {
+		total += len(l)
+	}
+	out := make([]rune, 0, total)
+	for i, l := range lines {
+		if i > 0 {
+			out = append(out, '\n')
+		}
+		out = append(out, l...)
+	}
+	return out
 }
