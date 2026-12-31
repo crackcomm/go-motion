@@ -122,6 +122,107 @@ func ApplyWithShiftWidth(res Result, text []rune, cursor int, shiftWidth int) Ap
 	}
 }
 
+// ApplyPaste pastes reg into text at cursor (or replaces res.Range when res.Visual is true).
+// For visual paste, ApplyResult.Yanked holds the replaced text; callers should ignore it
+// when res.KeepRegister is true (neovim visual P).
+func ApplyPaste(res Result, text []rune, cursor int, reg Register) ApplyResult {
+	if reg.Text == "" {
+		return ApplyResult{Text: text, Cursor: ClampNormal(text, cursor), Empty: true}
+	}
+	cnt := max(res.Count, 1)
+	if res.Visual {
+		return applyVisualPaste(res, text, reg, cnt)
+	}
+	if reg.Type == Linewise {
+		body := []rune(repeatLinewiseBody(reg.Text, cnt))
+		ls, le := lineBounds(text, cursor)
+		if res.Op == OpPasteAfter {
+			ins := make([]rune, 0, 1+len(body))
+			ins = append(ins, '\n')
+			ins = append(ins, body...)
+			newText := insertSpan(text, le, ins)
+			return ApplyResult{Text: newText, Cursor: ClampNormal(newText, FirstNonBlank(newText, le+1))}
+		}
+		ins := make([]rune, 0, len(body)+1)
+		ins = append(ins, body...)
+		ins = append(ins, '\n')
+		newText := insertSpan(text, ls, ins)
+		return ApplyResult{Text: newText, Cursor: ClampNormal(newText, FirstNonBlank(newText, ls))}
+	}
+
+	payload := []rune(strings.Repeat(reg.Text, cnt))
+	ls, le := lineBounds(text, cursor)
+	insertAt := ClampNormal(text, cursor)
+	if res.Op == OpPasteAfter && ls < le {
+		insertAt = min(cursor+1, le)
+	}
+	newText := insertSpan(text, insertAt, payload)
+	cur := insertAt
+	if len(payload) > 0 && !slices.Contains(payload, '\n') {
+		cur = insertAt + len(payload) - 1
+	}
+	return ApplyResult{Text: newText, Cursor: ClampNormal(newText, cur)}
+}
+
+func applyVisualPaste(res Result, text []rune, reg Register, cnt int) ApplyResult {
+	if res.Range.Linewise {
+		var replaced Register
+		ls, le := expandLinewiseBounds(text, res.Range)
+		if len(text) == 0 {
+			replaced = Register{Text: "\n", Type: Linewise}
+		} else {
+			replaced = Register{Text: string(text[ls:le]) + "\n", Type: Linewise}
+		}
+		body := []rune(repeatLinewiseBody(reg.Text, cnt))
+		newText := replaceSpan(text, ls, le, body)
+		return ApplyResult{
+			Text:   newText,
+			Cursor: ClampNormal(newText, FirstNonBlank(newText, ls)),
+			Yanked: replaced,
+		}
+	}
+
+	start, end := clampOrderedRange(res.Range, len(text))
+	var replaced Register
+	if start < end {
+		replaced = Register{Text: string(text[start:end]), Type: Charwise}
+	}
+	if reg.Type == Linewise {
+		body := repeatLinewiseBody(reg.Text, cnt)
+		payload := []rune("\n" + body + "\n")
+		newText := replaceSpan(text, start, end, payload)
+		return ApplyResult{
+			Text:   newText,
+			Cursor: ClampNormal(newText, FirstNonBlank(newText, start+1)),
+			Yanked: replaced,
+		}
+	}
+	payload := []rune(strings.Repeat(reg.Text, cnt))
+	newText := replaceSpan(text, start, end, payload)
+	cur := start
+	if len(payload) > 0 && !slices.Contains(payload, '\n') {
+		cur = start + len(payload) - 1
+	}
+	return ApplyResult{
+		Text:   newText,
+		Cursor: ClampNormal(newText, cur),
+		Yanked: replaced,
+	}
+}
+
+func repeatLinewiseBody(raw string, cnt int) string {
+	item := strings.TrimSuffix(raw, "\n")
+	return strings.TrimSuffix(strings.Repeat(item+"\n", cnt), "\n")
+}
+
+func replaceSpan(text []rune, start, end int, ins []rune) []rune {
+	newText := make([]rune, 0, len(text)-(end-start)+len(ins))
+	newText = append(newText, text[:start]...)
+	newText = append(newText, ins...)
+	newText = append(newText, text[end:]...)
+	return newText
+}
+
 func applyCharwiseOp(op Op, text []rune, pos int, r Range) ApplyResult {
 	start, end := clampOrderedRange(r, len(text))
 	if start == end {

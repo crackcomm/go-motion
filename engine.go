@@ -500,6 +500,14 @@ func (e *Engine) handleIdle(text []rune, cursor int, r rune, cnt int) Result {
 		e.op = OpDedent
 		return Result{Kind: ResultNone}
 
+	case 'p':
+		e.Reset()
+		e.ClearDesiredCol()
+		return Result{Kind: ResultExecute, Op: OpPasteAfter, Cursor: cursor, Count: cnt}
+	case 'P':
+		e.Reset()
+		e.ClearDesiredCol()
+		return Result{Kind: ResultExecute, Op: OpPasteBefore, Cursor: cursor, Count: cnt}
 	case 'x':
 		e.Reset()
 		e.ClearDesiredCol()
@@ -1056,6 +1064,18 @@ func (e *Engine) handleVisual(text []rune, cursor int, r rune, cnt int) Result {
 			_, lr.End = lineBounds(text, nextLine)
 		}
 		return e.execVisual(cursor, OpJoin, lr, false, 0)
+	case 'p':
+		rng := e.selectionOrEmpty(text, cursor)
+		e.saveAndExitVisual(cursor)
+		e.Reset()
+		e.ClearDesiredCol()
+		return Result{Kind: ResultExecute, Op: OpPasteAfter, Range: rng, Cursor: rng.Start, Count: cnt, Visual: true, KeepRegister: false}
+	case 'P':
+		rng := e.selectionOrEmpty(text, cursor)
+		e.saveAndExitVisual(cursor)
+		e.Reset()
+		e.ClearDesiredCol()
+		return Result{Kind: ResultExecute, Op: OpPasteBefore, Range: rng, Cursor: rng.Start, Count: cnt, Visual: true, KeepRegister: true}
 	case 'r':
 		e.record('r')
 		e.state = stReplace

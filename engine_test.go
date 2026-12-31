@@ -2366,3 +2366,56 @@ func TestEngineVisualMode(t *testing.T) {
 		t.Fatalf("pressing V in VisualLine should exit")
 	}
 }
+
+func TestEnginePaste(t *testing.T) {
+	run := func(name, input string, pos int, reg Register, seq string, wantText string, wantCur int, wantYanked Register, wantKeep bool) {
+		t.Run(name, func(t *testing.T) {
+			var e Engine
+			text := []rune(input)
+			cur := pos
+			var r Result
+			for _, k := range seq {
+				r = e.Process(text, cur, Key(k))
+				switch r.Kind {
+				case ResultNavigate:
+					cur = r.Cursor
+				case ResultExecute:
+					ar := ApplyPaste(r, text, cur, reg)
+					text = ar.Text
+					cur = ar.Cursor
+					if ar.Yanked != wantYanked {
+						t.Errorf("yanked = %+v, want %+v", ar.Yanked, wantYanked)
+					}
+					if r.KeepRegister != wantKeep {
+						t.Errorf("KeepRegister = %v, want %v", r.KeepRegister, wantKeep)
+					}
+				}
+			}
+			if string(text) != wantText || cur != wantCur {
+				t.Errorf("got (%q, %d), want (%q, %d)", string(text), cur, wantText, wantCur)
+			}
+		})
+	}
+
+	charA := Register{Text: "a", Type: Charwise}
+	charWord := Register{Text: "world", Type: Charwise}
+	lineFoo := Register{Text: "  foo\n", Type: Linewise}
+	lineA := Register{Text: "a\n", Type: Linewise}
+
+	run("charwise p", "abcd", 0, charA, "p", "aabcd", 1, Register{}, false)
+	run("charwise P", "abcd", 1, Register{Text: "bcd", Type: Charwise}, "P", "abcdbcd", 3, Register{}, false)
+	run("charwise 2p", "ab", 0, charA, "2p", "aaab", 2, Register{}, false)
+	run("charwise p on empty buffer", "", 0, charWord, "p", "world", 4, Register{}, false)
+	run("charwise p on empty line", "a\n\nb", 2, charA, "p", "a\na\nb", 2, Register{}, false)
+	run("multiline charwise p", "ab\ncd", 3, Register{Text: "ab\nc", Type: Charwise}, "p", "ab\ncab\ncd", 4, Register{}, false)
+	run("linewise p", "  foo\nbar", 2, lineFoo, "p", "  foo\n  foo\nbar", 8, Register{}, false)
+	run("linewise P", "  foo\nbar", 7, lineFoo, "P", "  foo\n  foo\nbar", 8, Register{}, false)
+	run("linewise p empty buffer", "", 0, lineA, "p", "\na", 1, Register{}, false)
+	run("linewise P empty buffer", "", 0, lineA, "P", "a\n", 0, Register{}, false)
+	run("linewise 2p", "a\nb", 0, lineA, "2p", "a\na\na\nb", 2, Register{}, false)
+	run("visual p charwise reg", "hello world", 6, Register{Text: "hello", Type: Charwise}, "viwp", "hello hello", 10, charWord, false)
+	run("visual P keeps register", "hello world", 6, Register{Text: "hello", Type: Charwise}, "viwP", "hello hello", 10, charWord, true)
+	run("visual line p linewise reg", "a\nb\nc", 2, lineA, "Vp", "a\na\nc", 2, Register{Text: "b\n", Type: Linewise}, false)
+	run("visual line p charwise reg", "hello\nworld", 6, Register{Text: "hello", Type: Charwise}, "Vp", "hello\nhello", 6, Register{Text: "world\n", Type: Linewise}, false)
+	run("visual char p linewise reg", "hello\nworld", 6, Register{Text: "hello\n", Type: Linewise}, "viwp", "hello\n\nhello\n", 7, charWord, false)
+}
