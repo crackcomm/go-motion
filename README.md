@@ -163,25 +163,21 @@ fmt.Print(eng.Status()) // prints "d4"
 
 These are tracked as known limitations. Contributions welcome.
 
-| Feature                   | Expected Keys                               | Status                       |
-| ------------------------- | ------------------------------------------- | ---------------------------- |
-| Text object count         | `d2iw`, `c3aw`                              | Not implemented              |
-| Case change operators     | `gu{motion}`, `gU{motion}`                  | Cancel instead (placeholder) |
-| Repeat last change        | `.`                                         | Not implemented              |
-| Join lines                | `J`                                         | Not implemented              |
-| Shift / indent            | `>`, `<`                                    | Not implemented              |
-| Format                    | `=`                                         | Not implemented              |
-| Filter                    | `!`                                         | Not implemented              |
-| Replace                   | `r`, `R`                                    | Not implemented              |
-| Single-char delete/change | `x`, `X`, `s`, `S`                          | Not implemented              |
-| Search                    | `/`, `?`, `n`, `N`, `*`, `#`                | Not implemented              |
-| Screen-position motions   | `H`, `M`, `L`                               | Not implemented              |
-| Scroll                    | `Ctrl-D`, `Ctrl-U`, `Ctrl-F`, `Ctrl-B`, `z` | Not implemented              |
-| Sentence motions          | `(`, `)`                                    | Not implemented              |
-| Visual mode               | `v`, `V`, `Ctrl-V`                          | Not implemented              |
-| Marks                     | `m`, `'`, `` ` ``                           | Not implemented              |
-| Registers                 | `"`, `0-9`, `a-z`                           | Not implemented              |
-| Macros                    | `q`, `@`                                    | Not implemented              |
+| Feature                 | Expected Keys                               | Status          |
+| ----------------------- | ------------------------------------------- | --------------- |
+| Text object count       | `d2iw`, `c3aw`                              | Not implemented |
+| Visual block mode       | `Ctrl-V`                                    | Not implemented |
+| Format / filter         | `=`, `!`                                    | Not implemented |
+| Replace mode            | `R`                                         | Not implemented |
+| Search                  | `/`, `?`, `n`, `N`, `*`, `#`                | Not implemented |
+| Screen-position motions | `H`, `M`, `L`                               | Not implemented |
+| Scroll                  | `Ctrl-D`, `Ctrl-U`, `Ctrl-F`, `Ctrl-B`, `z` | Not implemented |
+| Sentence motions        | `(`, `)`                                    | Not implemented |
+| Marks                   | `m`, `'`, `` ` ``                           | Not implemented |
+| Named registers         | `"`, `0-9`, `a-z`                           | Not implemented |
+| Macros                  | `q`, `@`                                    | Not implemented |
+
+Implemented beyond core motions: `i`/`I`/`a`/`A`/`o`/`O`/`s`/`S`, `x`/`X`/`D`/`C`/`Y`, `r`, `J`, `~`, `gu`/`gU`, `>`/`<`, visual char/line (`v`/`V`/`o`/`gv`), `p`/`P` paste with `Register{Text, Type}`, `History` undo/redo (`u`/`Ctrl-r`), sticky column (`curswant`), and dot repeat (`.`).
 
 ## Design Notes
 
