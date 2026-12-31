@@ -112,13 +112,12 @@ func TestWordInner(t *testing.T) {
 		{0, Range{Start: 0, End: 5}},    // iw from 'h': "hello"
 		{2, Range{Start: 0, End: 5}},    // iw from middle: "hello"
 		{6, Range{Start: 6, End: 11}},   // iw from 'w': "world"
-		{11, Range{Start: 12, End: 15}}, // iw from space: "foo" (forward from whitespace)
+		{11, Range{Start: 11, End: 12}}, // iw from space: whitespace run (neovim)
 	}
 	for _, c := range cases {
 		got := WordInner(text, c.pos)
 		if got != c.want {
-			t.Errorf("WordInner(pos=%d) = {Start=%d,End=%d}, want {Start=%d,End=%d}",
-				c.pos, got.Start, got.End, c.want.Start, c.want.End)
+			t.Errorf("WordInner(pos=%d) = %+v, want %+v", c.pos, got, c.want)
 		}
 	}
 }
@@ -186,7 +185,7 @@ func TestPairInner(t *testing.T) {
 		{4, Range{Start: 4, End: 12}}, // i( from 'b' in "bar(baz)": outer content "bar(baz)"
 		{8, Range{Start: 8, End: 11}}, // i( from 'a' in "baz": inner content "baz"
 		{3, Range{Start: 4, End: 12}}, // i( from '(': outer content "bar(baz)"
-		{0, Range{Start: 0, End: 0}},  // outside any pair
+		{0, Range{Start: 4, End: 12}}, // i( before pair: searches forward on current line (neovim)
 	}
 	for _, c := range cases {
 		got := PairInner(text, c.pos, '(', ')')
@@ -208,19 +207,22 @@ func TestPairA(t *testing.T) {
 
 func TestParagraphInner(t *testing.T) {
 	text := []rune("abc\n\n123\n456\n\n789")
-	got := ParagraphInner(text, 8)   // inside para 2
-	want := Range{Start: 5, End: 12} // "123\n456"
+	got := ParagraphInner(text, 8) // inside para 2
+	want := Range{Start: 5, End: 12, Linewise: true}
 	if got != want {
-		t.Errorf("ParagraphInner = {Start=%d,End=%d}, want {Start=%d,End=%d}", got.Start, got.End, want.Start, want.End)
+		t.Errorf("ParagraphInner = %+v, want %+v", got, want)
 	}
 }
 
 func TestParagraphA(t *testing.T) {
 	text := []rune("abc\n\n123\n456\n\n789")
 	got := ParagraphA(text, 8)
-	want := Range{Start: 3, End: 14} // includes surrounding blank lines
+	want := Range{Start: 5, End: 13, Linewise: true}
 	if got != want {
-		t.Errorf("ParagraphA = {Start=%d,End=%d}, want {Start=%d,End=%d}", got.Start, got.End, want.Start, want.End)
+		t.Errorf("ParagraphA = %+v, want %+v", got, want)
+	}
+	if res := string(ApplyOp(OpDelete, text, 8, got).Text); res != "abc\n\n789" {
+		t.Errorf("dap middle para = %q, want %q", res, "abc\n\n789")
 	}
 }
 
@@ -1058,10 +1060,10 @@ func TestEngineParagraphTextObj(t *testing.T) {
 	if r.Kind != ResultExecute {
 		t.Fatalf("dip: got Kind=%d", r.Kind)
 	}
-	if r.Range.Start != 5 || r.Range.End != 12 {
-		t.Errorf("dip: got Range=[%d,%d), want [5,12)", r.Range.Start, r.Range.End)
+	if r.Range != (Range{Start: 5, End: 12, Linewise: true}) {
+		t.Errorf("dip: got Range=%+v, want {5,12,Linewise:true}", r.Range)
 	}
-	// dap from 8: delete para 2 including surrounding blank lines
+	// dap from 8: delete para 2 including trailing blank line
 	e.Reset()
 	e.Process(text, 8, Key('d'))
 	e.Process(text, 8, Key('a'))
@@ -1069,8 +1071,47 @@ func TestEngineParagraphTextObj(t *testing.T) {
 	if r.Kind != ResultExecute {
 		t.Fatalf("dap: got Kind=%d", r.Kind)
 	}
-	if r.Range.Start != 3 || r.Range.End != 14 {
-		t.Errorf("dap: got Range=[%d,%d), want [3,14)", r.Range.Start, r.Range.End)
+	if r.Range != (Range{Start: 5, End: 13, Linewise: true}) {
+		t.Errorf("dap: got Range=%+v, want {5,13,Linewise:true}", r.Range)
+	}
+}
+
+func TestTextObjectRegressions(t *testing.T) {
+	apply := func(name, input string, pos int, seq, want string) {
+		t.Run(name, func(t *testing.T) {
+			var e Engine
+			text := []rune(input)
+			var r Result
+			for _, k := range seq {
+				r = e.Process(text, pos, Key(k))
+			}
+			if r.Kind != ResultExecute {
+				t.Fatalf("%s on %q pos=%d: got %+v, want ResultExecute", seq, input, pos, r)
+			}
+			if got := string(ApplyOp(r.Op, text, pos, r.Range).Text); got != want {
+				t.Errorf("got %q, want %q", got, want)
+			}
+		})
+	}
+
+	apply("diw on spaces", "hello   world", 5, "diw", "helloworld")
+	apply("daw on last word", "hello world", 6, "daw", "hello")
+	apply("daw at eol multiline", "hello\nworld", 0, "daw", "\nworld")
+	apply("di\" before quote", `foo "bar"`, 0, `di"`, `foo ""`)
+	apply("di\" between quotes", `"foo" "bar"`, 5, `di"`, `"foo""bar"`)
+	apply("di\" on closing quote", `"foo" "bar"`, 4, `di"`, `"" "bar"`)
+	apply("di\" escaped quote", `"a\"b"`, 2, `di"`, `""`)
+	apply("di( before paren", "foo(bar)", 0, "di(", "foo()")
+	apply("dit nested same name", "<div>a<div>b</div>c</div>", 12, "dit", "<div>a<div></div>c</div>")
+	apply("dap on leading newline", "\na", 1, "dap", "")
+
+	var e Engine
+	var r Result
+	for _, k := range "dit" {
+		r = e.Process([]rune("<divx>hi</div>"), 7, Key(k))
+	}
+	if r.Kind != ResultNone {
+		t.Errorf("dit prefix tag: got %+v, want ResultNone", r)
 	}
 }
 

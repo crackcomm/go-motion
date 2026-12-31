@@ -1,120 +1,101 @@
 package motion
 
 //
-// Text objects (iw, aw, iW, aW, i", a", i', a', i(, a(, i[, a[, i{, a{,
-//                i<, a<, it, at, ip, ap)
+// Text objects (iw, aw, iW, aW, i", a", i', a', i`, a`, i(, a(, i[, a[,
+//                i{, a{, i<, a<, it, at, ip, ap)
 //
 // Reference: nv_object() in normal.c:5757, textobject.c
 //
-// Text objects are ranges within the buffer. They come in two variants:
-//   - "inner" (i): selects the content without surrounding delimiters
-//   - "a" (a): selects the content including surrounding delimiters
-//
-// Each text object function takes the text buffer and cursor position
-// and returns the Range to operate on.
-//
 
-// ---------------------------------------------------------------------------
-// Word text objects (iw, aw)
-// ---------------------------------------------------------------------------
-
-// WordInner returns the range of the word under the cursor (iw).
-// The word is defined by Classify: consecutive characters of the same
-// non-Space class. Trailing whitespace is NOT included.
-//
-// Note: count is not yet supported — only the first word is returned.
+// WordInner returns the range of the word (or horizontal whitespace run) under
+// the cursor (iw).
 func WordInner(text []rune, pos int) Range {
 	return wordTextObj(text, pos, Classify, false)
 }
 
-// WordA returns the range of the word under or adjacent to the cursor (aw).
-// Includes trailing whitespace after the word. If the cursor is in
-// whitespace, includes the preceding word and its trailing whitespace
-// (which is the whitespace at the cursor, or the word before it).
-//
-// Note: count is not yet supported — only the first word is returned.
+// WordA returns the range of the word under or adjacent to the cursor (aw),
+// including trailing horizontal whitespace (or leading if at end of line).
 func WordA(text []rune, pos int) Range {
 	return wordTextObj(text, pos, Classify, true)
 }
 
-// BigWordInner returns the range of the WORD under the cursor (iW).
+// BigWordInner returns the range of the WORD (or whitespace run) under the cursor (iW).
 func BigWordInner(text []rune, pos int) Range {
 	return wordTextObj(text, pos, ClassifyBigword, false)
 }
 
-// BigWordA returns the range of the WORD under or adjacent to cursor (aW).
+// BigWordA returns the range of the WORD under or adjacent to the cursor (aW).
 func BigWordA(text []rune, pos int) Range {
 	return wordTextObj(text, pos, ClassifyBigword, true)
 }
 
 func wordTextObj(text []rune, pos int, cf func(rune) Class, aWord bool) Range {
 	n := len(text)
-	if n == 0 || pos < 0 || pos >= n {
-		return Range{Start: 0, End: 0}
+	if n == 0 || pos < 0 || pos >= n || text[pos] == '\n' {
+		pos = max(0, min(pos, n))
+		return Range{Start: pos, End: pos}
 	}
 
-	start := pos
-	end := pos
+	lineStart, lineEnd := lineBounds(text, pos)
 
-	// If on whitespace, find the nearest word.
-	// In neovim, iw from whitespace searches forward first, then backward.
-	if pos < n && cf(text[pos]) == Space {
-		// Search forward for a word.
-		fwd := pos
-		for fwd < n && cf(text[fwd]) == Space {
-			fwd++
+	if isHorizSpace(text[pos]) {
+		start, end := pos, pos
+		for start > lineStart && isHorizSpace(text[start-1]) {
+			start--
 		}
-		if fwd < n && cf(text[fwd]) != Space {
-			start = fwd
-			end = fwd
-		} else {
-			// No word found forward; search backward.
-			bwd := pos
-			for bwd > 0 && cf(text[bwd]) == Space {
-				bwd--
+		for end < lineEnd && isHorizSpace(text[end]) {
+			end++
+		}
+		if !aWord {
+			return Range{Start: start, End: end}
+		}
+		if end < lineEnd {
+			cc := cf(text[end])
+			for end < lineEnd && cf(text[end]) == cc {
+				end++
 			}
-			if bwd >= 0 && cf(text[bwd]) != Space {
-				start = bwd
-				end = bwd
+		} else if start > lineStart {
+			cc := cf(text[start-1])
+			for start > lineStart && cf(text[start-1]) == cc {
+				start--
 			}
 		}
+		return Range{Start: start, End: end}
 	}
 
-	// Now both start and end point to the same position within the word.
-	// Expand backward to word start.
-	cc := cf(text[start])
-	for start > 0 && cf(text[start-1]) == cc {
+	cc := cf(text[pos])
+	start, end := pos, pos
+	for start > lineStart && cf(text[start-1]) == cc {
 		start--
 	}
-
-	// Expand forward to word end.
-	for end < n && cf(text[end]) == cc {
+	for end < lineEnd && cf(text[end]) == cc {
 		end++
 	}
 
 	if aWord {
-		// Include trailing whitespace up to next word.
-		for end < n && cf(text[end]) == Space {
-			end++
+		end2 := end
+		for end2 < lineEnd && isHorizSpace(text[end2]) {
+			end2++
 		}
+		if end2 > end {
+			return Range{Start: start, End: end2}
+		}
+		start2 := start
+		for start2 > lineStart && isHorizSpace(text[start2-1]) {
+			start2--
+		}
+		return Range{Start: start2, End: end}
 	}
 
 	return Range{Start: start, End: end}
 }
 
-// ---------------------------------------------------------------------------
-// Quote text objects (i", a", i', a', i`, a`)
-// ---------------------------------------------------------------------------
-
-// QuoteInner returns the range inside the nearest quote pair (i", i', i`).
-// If the cursor is inside a quoted string, returns the content between
-// the quotes. If the cursor is on a quote character, returns the content
-// of the string that quote delimits.
+// QuoteInner returns the range inside the nearest quote pair on the current line.
 func QuoteInner(text []rune, pos int, quote rune) Range {
 	return quoteTextObj(text, pos, quote, false)
 }
 
-// QuoteA returns the range including the nearest quote pair (a", a', a`).
+// QuoteA returns the range including the nearest quote pair on the current line.
 func QuoteA(text []rune, pos int, quote rune) Range {
 	return quoteTextObj(text, pos, quote, true)
 }
@@ -125,74 +106,71 @@ func quoteTextObj(text []rune, pos int, quote rune, aQuote bool) Range {
 		return Range{Start: 0, End: 0}
 	}
 
-	// Find the nearest quote pair. We scan backward from pos to find
-	// an opening quote, and forward from pos to find the closing quote.
-	//
-	// If the cursor is ON a quote, that quote is the opening one, and
-	// we search forward for the matching closing quote.
-
-	open := -1
-	close := -1
-
-	// If cursor is on a quote, treat it as the opening quote.
-	if text[pos] == quote {
-		open = pos
-	} else {
-		// Scan backward for the opening quote.
-		for i := pos; i >= 0; i-- {
-			if text[i] == quote {
-				// Check if this quote has a matching closing quote.
-				// Simple heuristic: a quote is an opening quote if
-				// there's a matching closing quote after it.
-				for j := i + 1; j < n; j++ {
-					if text[j] == quote {
-						open = i
-						close = j
-						break
-					}
-				}
-				if open >= 0 {
-					break
-				}
-			}
-		}
-	}
-
-	if open < 0 {
-		// No opening quote found.
+	ls, le := lineBounds(text, pos)
+	if ls == le {
 		return Range{Start: pos, End: pos}
 	}
 
-	// Find the closing quote after open.
-	for j := open + 1; j < n; j++ {
-		if text[j] == quote {
-			close = j
+	var quotes []int
+	for i := ls; i < le; i++ {
+		if text[i] != quote {
+			continue
+		}
+		bs := 0
+		for j := i - 1; j >= ls && text[j] == '\\'; j-- {
+			bs++
+		}
+		if bs%2 == 1 {
+			continue
+		}
+		quotes = append(quotes, i)
+	}
+	if len(quotes) < 2 {
+		return Range{Start: pos, End: pos}
+	}
+
+	open, closeIdx := -1, -1
+	// Prefer even-indexed (real) pairs enclosing or touching pos.
+	for i := 0; i+1 < len(quotes); i += 2 {
+		if quotes[i] <= pos && pos <= quotes[i+1] {
+			open, closeIdx = quotes[i], quotes[i+1]
 			break
 		}
 	}
-
-	if close < 0 {
+	// If cursor is strictly between two paired quotes, neovim selects the gap.
+	if open < 0 {
+		for i := 1; i+1 < len(quotes); i += 2 {
+			if quotes[i] < pos && pos < quotes[i+1] {
+				open, closeIdx = quotes[i], quotes[i+1]
+				break
+			}
+		}
+	}
+	// Otherwise search forward on the current line for the next quote pair.
+	if open < 0 {
+		for i := 0; i+1 < len(quotes); i += 2 {
+			if quotes[i] > pos {
+				open, closeIdx = quotes[i], quotes[i+1]
+				break
+			}
+		}
+	}
+	if open < 0 {
 		return Range{Start: pos, End: pos}
 	}
 
 	if aQuote {
-		return Range{Start: open, End: close + 1}
+		return Range{Start: open, End: closeIdx + 1}
 	}
-	return Range{Start: open + 1, End: close}
+	return Range{Start: open + 1, End: closeIdx}
 }
 
-// ---------------------------------------------------------------------------
-// Bracket text objects (i(, a(, i[, a[, i{, a{, i<, a<)
-// Also ib (inner block), iB (inner brace), ab, aB
-// ---------------------------------------------------------------------------
-
-// PairInner returns the range inside the nearest matching bracket pair
-// (i(, i[, i{, i<). Uses the MatchBracket logic to find the pair.
+// PairInner returns the range inside the nearest matching bracket pair.
 func PairInner(text []rune, pos int, open, close rune) Range {
 	return pairTextObj(text, pos, open, close, false)
 }
 
-// PairA returns the range including the nearest bracket pair (a(, a[, a{, a<).
+// PairA returns the range including the nearest matching bracket pair.
 func PairA(text []rune, pos int, open, close rune) Range {
 	return pairTextObj(text, pos, open, close, true)
 }
@@ -203,66 +181,49 @@ func pairTextObj(text []rune, pos int, open, close rune, aPair bool) Range {
 		return Range{Start: 0, End: 0}
 	}
 
-	// If cursor is on an opening bracket, find its matching close.
-	if text[pos] == open {
-		cl := findMatchForward(text, pos, open, close)
-		if cl < 0 {
-			return Range{Start: pos, End: pos}
-		}
-		if aPair {
-			return Range{Start: pos, End: cl + 1}
-		}
-		return Range{Start: pos + 1, End: cl}
-	}
-
-	// If cursor is on a closing bracket, find its matching open.
-	if text[pos] == close {
-		op := findMatchBackward(text, pos, open, close)
-		if op < 0 {
-			return Range{Start: pos, End: pos}
-		}
-		if aPair {
-			return Range{Start: op, End: pos + 1}
-		}
-		return Range{Start: op + 1, End: pos}
-	}
-
-	// If cursor is inside a pair, find the innermost enclosing pair.
-	// Scan backward for an opening bracket, then forward for its match.
-	// If that pair doesn't enclose the cursor, scan further.
-	//
-	// Simplified: find the nearest opening bracket (open or close type)
-	// and match across it.
-
-	// Forward scan: find the first matching pair that encloses pos.
-	for i := pos; i >= 0; i-- {
-		if text[i] == open {
-			cl := findMatchForward(text, i, open, close)
-			if cl >= 0 && i <= pos && cl >= pos {
-				// This pair encloses pos.
-				if aPair {
-					return Range{Start: i, End: cl + 1}
-				}
-				return Range{Start: i + 1, End: cl}
-			}
-		}
-		if text[i] == close {
-			op := findMatchBackward(text, i, open, close)
-			if op >= 0 && op <= pos && i >= pos {
-				if aPair {
-					return Range{Start: op, End: i + 1}
-				}
-				return Range{Start: op + 1, End: i}
+	type span struct{ open, close int }
+	var stack []int
+	var pairs []span
+	for i, ch := range text {
+		switch ch {
+		case open:
+			stack = append(stack, i)
+		case close:
+			if len(stack) > 0 {
+				op := stack[len(stack)-1]
+				stack = stack[:len(stack)-1]
+				pairs = append(pairs, span{open: op, close: i})
 			}
 		}
 	}
 
-	return Range{Start: pos, End: pos}
+	best := span{open: -1, close: -1}
+	for _, p := range pairs {
+		if p.open <= pos && pos <= p.close {
+			if best.open < 0 || p.close-p.open < best.close-best.open {
+				best = p
+			}
+		}
+	}
+	if best.open < 0 {
+		_, lineEnd := lineBounds(text, pos)
+		for _, p := range pairs {
+			if p.open > pos && p.open < lineEnd {
+				if best.open < 0 || p.open < best.open {
+					best = p
+				}
+			}
+		}
+	}
+	if best.open < 0 {
+		return Range{Start: pos, End: pos}
+	}
+
+	if aPair {
+		return Range{Start: best.open, End: best.close + 1}
+	}
+	return Range{Start: best.open + 1, End: best.close}
 }
-
-// ---------------------------------------------------------------------------
-// Tag text objects (it, at)
-// ---------------------------------------------------------------------------
 
 // TagInner returns the range inside the nearest HTML/XML tag pair (it).
 func TagInner(text []rune, pos int) Range {
@@ -274,100 +235,141 @@ func TagA(text []rune, pos int) Range {
 	return tagTextObj(text, pos, true)
 }
 
+type parsedTag struct {
+	name        string
+	start, end  int
+	closing     bool
+	selfClosing bool
+}
+
+func isTagNameDelim(r rune) bool {
+	return r == '>' || r == '/' || r == ' ' || r == '\t' || r == '\n' || r == '\r'
+}
+
+func parseTag(text []rune, start int) (parsedTag, bool) {
+	n := len(text)
+	if start >= n || text[start] != '<' || start+1 >= n {
+		return parsedTag{}, false
+	}
+
+	i := start + 1
+	closing := false
+	if text[i] == '/' {
+		closing = true
+		i++
+	}
+	nameStart := i
+	for i < n && !isTagNameDelim(text[i]) {
+		i++
+	}
+	if i == nameStart || i >= n {
+		return parsedTag{}, false
+	}
+	name := string(text[nameStart:i])
+
+	var quote rune
+	gt := -1
+	for j := i; j < n; j++ {
+		ch := text[j]
+		if quote != 0 {
+			if ch == quote {
+				quote = 0
+			}
+			continue
+		}
+		if ch == '"' || ch == '\'' {
+			quote = ch
+			continue
+		}
+		if ch == '>' {
+			gt = j
+			break
+		}
+	}
+	if gt < 0 {
+		return parsedTag{}, false
+	}
+
+	selfClosing := false
+	if !closing {
+		k := gt - 1
+		for k > i && isHorizSpace(text[k]) {
+			k--
+		}
+		selfClosing = text[k] == '/'
+	}
+	return parsedTag{
+		name:        name,
+		start:       start,
+		end:         gt + 1,
+		closing:     closing,
+		selfClosing: selfClosing,
+	}, true
+}
+
 func tagTextObj(text []rune, pos int, aTag bool) Range {
 	n := len(text)
 	if n == 0 || pos < 0 || pos >= n {
 		return Range{Start: 0, End: 0}
 	}
 
-	// Find the nearest tag pair. We scan backward for a closing tag
-	// </tagname> and forward for the matching opening tag <tagname>.
+	type tagPair struct{ open, close parsedTag }
+	var stack []parsedTag
+	var pairs []tagPair
 
-	// Step 1: find a closing tag </...> at or after pos.
-	closeStart := -1
-	closeEnd := -1
-	tagName := ""
-
-	for i := pos; i < n; i++ {
-		if text[i] == '<' && i+1 < n && text[i+1] == '/' {
-			// Found </ — find the matching >
-			j := i + 2
-			for j < n && text[j] != '>' {
-				j++
-			}
-			if j < n && text[j] == '>' {
-				closeStart = i
-				closeEnd = j + 1
-				tagName = string(text[i+2 : j])
+	for i := 0; i < n; {
+		if text[i] != '<' {
+			i++
+			continue
+		}
+		tag, ok := parseTag(text, i)
+		if !ok {
+			i++
+			continue
+		}
+		i = tag.end
+		if tag.selfClosing {
+			continue
+		}
+		if !tag.closing {
+			stack = append(stack, tag)
+			continue
+		}
+		for s := len(stack) - 1; s >= 0; s-- {
+			if stack[s].name == tag.name {
+				pairs = append(pairs, tagPair{open: stack[s], close: tag})
+				stack = stack[:s]
 				break
 			}
 		}
 	}
 
-	if closeStart < 0 || tagName == "" {
-		return Range{Start: pos, End: pos}
-	}
-
-	// Step 2: find the matching opening tag <tagname ...> before closeStart.
-	openStart := -1
-	openEnd := -1
-
-	tagRunes := []rune(tagName)
-	for i := closeStart; i >= 0; i-- {
-		if text[i] == '<' && i+1 < n && text[i+1] != '/' {
-			// Found < — check if it matches the tag name.
-			j := i + 1
-			k := 0
-			match := true
-			for j < n && text[j] != '>' && k < len(tagRunes) {
-				if text[j] != tagRunes[k] {
-					match = false
-					break
-				}
-				j++
-				k++
-			}
-			if match {
-				// Skip past tag name to find >. Tag may have attributes.
-				for j < n && text[j] != '>' {
-					if text[j] == '/' && j+1 < n && text[j+1] == '>' {
-						// Self-closing tag, skip.
-						match = false
-						break
-					}
-					j++
-				}
-				if match && j < n && text[j] == '>' {
-					openStart = i
-					openEnd = j + 1
-					break
-				}
+	bestIdx := -1
+	for idx, p := range pairs {
+		if p.open.start <= pos && pos < p.close.end {
+			if bestIdx < 0 || p.close.end-p.open.start < pairs[bestIdx].close.end-pairs[bestIdx].open.start {
+				bestIdx = idx
 			}
 		}
 	}
-
-	if openStart < 0 {
+	if bestIdx < 0 {
 		return Range{Start: pos, End: pos}
 	}
 
+	best := pairs[bestIdx]
 	if aTag {
-		return Range{Start: openStart, End: closeEnd}
+		return Range{Start: best.open.start, End: best.close.end}
 	}
-	// inner: content between > and <
-	return Range{Start: openEnd, End: closeStart}
+	return Range{Start: best.open.end, End: best.close.start}
 }
 
-// ---------------------------------------------------------------------------
-// Paragraph text objects (ip, ap)
-// ---------------------------------------------------------------------------
-
-// ParagraphInner returns the range of the current paragraph (ip).
-// The paragraph is delimited by blank lines (\n\n).
+// ParagraphInner returns the linewise range of the current paragraph (ip).
 func ParagraphInner(text []rune, pos int) Range {
 	return paragraphTextObj(text, pos, false)
 }
 
-// ParagraphA returns the range including surrounding blank lines (ap).
+// ParagraphA returns the linewise range including trailing blank lines (or
+// leading blank lines when at the end of the buffer) (ap).
 func ParagraphA(text []rune, pos int) Range {
 	return paragraphTextObj(text, pos, true)
 }
@@ -378,36 +380,47 @@ func paragraphTextObj(text []rune, pos int, aParagraph bool) Range {
 		return Range{Start: 0, End: 0}
 	}
 
-	// Find the start of the current paragraph.
-	paraStart := pos
-	if !isParagraphStart(text, pos) {
-		for i := pos; i >= 0; i-- {
-			if isParagraphStart(text, i) {
-				paraStart = i
-				break
+	type lineSpan struct{ start, end int }
+	var lines []lineSpan
+	lineStart := 0
+	for i, r := range text {
+		if r == '\n' {
+			lines = append(lines, lineSpan{start: lineStart, end: i})
+			lineStart = i + 1
+		}
+	}
+	lines = append(lines, lineSpan{start: lineStart, end: n})
+
+	ls, _ := lineBounds(text, pos)
+	idx := 0
+	for i, sp := range lines {
+		if sp.start == ls {
+			idx = i
+			break
+		}
+	}
+
+	isEmpty := func(i int) bool { return lines[i].start == lines[i].end }
+	curEmpty := isEmpty(idx)
+	bStart, bEnd := idx, idx
+	for bStart > 0 && isEmpty(bStart-1) == curEmpty {
+		bStart--
+	}
+	for bEnd+1 < len(lines) && isEmpty(bEnd+1) == curEmpty {
+		bEnd++
+	}
+
+	if aParagraph {
+		if bEnd+1 < len(lines) {
+			for bEnd+1 < len(lines) && isEmpty(bEnd+1) != curEmpty {
+				bEnd++
+			}
+		} else if bStart > 0 {
+			for bStart > 0 && isEmpty(bStart-1) != curEmpty {
+				bStart--
 			}
 		}
 	}
 
-	// Find the end of the current paragraph.
-	paraEnd := paraStart
-	for paraEnd < n {
-		if text[paraEnd] == '\n' && (paraEnd+1 >= n || text[paraEnd+1] == '\n') {
-			break
-		}
-		paraEnd++
-	}
-
-	if aParagraph {
-		// Include the blank lines after the paragraph.
-		for paraEnd < n && text[paraEnd] == '\n' {
-			paraEnd++
-		}
-		// Include blank lines before the paragraph.
-		for paraStart > 0 && text[paraStart-1] == '\n' {
-			paraStart--
-		}
-	}
-
-	return Range{Start: paraStart, End: paraEnd}
+	return Range{Start: lines[bStart].start, End: lines[bEnd].end, Linewise: true}
 }
