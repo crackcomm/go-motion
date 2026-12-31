@@ -50,7 +50,7 @@ func BigWordA(text []rune, pos int) Range {
 func wordTextObj(text []rune, pos int, cf func(rune) Class, aWord bool) Range {
 	n := len(text)
 	if n == 0 || pos < 0 || pos >= n {
-		return Range{0, 0}
+		return Range{Start: 0, End: 0}
 	}
 
 	start := pos
@@ -99,7 +99,7 @@ func wordTextObj(text []rune, pos int, cf func(rune) Class, aWord bool) Range {
 		}
 	}
 
-	return Range{start, end}
+	return Range{Start: start, End: end}
 }
 
 // ---------------------------------------------------------------------------
@@ -122,7 +122,7 @@ func QuoteA(text []rune, pos int, quote rune) Range {
 func quoteTextObj(text []rune, pos int, quote rune, aQuote bool) Range {
 	n := len(text)
 	if n == 0 || pos < 0 || pos >= n {
-		return Range{0, 0}
+		return Range{Start: 0, End: 0}
 	}
 
 	// Find the nearest quote pair. We scan backward from pos to find
@@ -160,7 +160,7 @@ func quoteTextObj(text []rune, pos int, quote rune, aQuote bool) Range {
 
 	if open < 0 {
 		// No opening quote found.
-		return Range{pos, pos}
+		return Range{Start: pos, End: pos}
 	}
 
 	// Find the closing quote after open.
@@ -172,13 +172,13 @@ func quoteTextObj(text []rune, pos int, quote rune, aQuote bool) Range {
 	}
 
 	if close < 0 {
-		return Range{pos, pos}
+		return Range{Start: pos, End: pos}
 	}
 
 	if aQuote {
-		return Range{open, close + 1}
+		return Range{Start: open, End: close + 1}
 	}
-	return Range{open + 1, close}
+	return Range{Start: open + 1, End: close}
 }
 
 // ---------------------------------------------------------------------------
@@ -200,31 +200,31 @@ func PairA(text []rune, pos int, open, close rune) Range {
 func pairTextObj(text []rune, pos int, open, close rune, aPair bool) Range {
 	n := len(text)
 	if n == 0 || pos < 0 || pos >= n {
-		return Range{0, 0}
+		return Range{Start: 0, End: 0}
 	}
 
 	// If cursor is on an opening bracket, find its matching close.
 	if text[pos] == open {
 		cl := findMatchForward(text, pos, open, close)
 		if cl < 0 {
-			return Range{pos, pos}
+			return Range{Start: pos, End: pos}
 		}
 		if aPair {
-			return Range{pos, cl + 1}
+			return Range{Start: pos, End: cl + 1}
 		}
-		return Range{pos + 1, cl}
+		return Range{Start: pos + 1, End: cl}
 	}
 
 	// If cursor is on a closing bracket, find its matching open.
 	if text[pos] == close {
 		op := findMatchBackward(text, pos, open, close)
 		if op < 0 {
-			return Range{pos, pos}
+			return Range{Start: pos, End: pos}
 		}
 		if aPair {
-			return Range{op, pos + 1}
+			return Range{Start: op, End: pos + 1}
 		}
-		return Range{op + 1, pos}
+		return Range{Start: op + 1, End: pos}
 	}
 
 	// If cursor is inside a pair, find the innermost enclosing pair.
@@ -241,23 +241,23 @@ func pairTextObj(text []rune, pos int, open, close rune, aPair bool) Range {
 			if cl >= 0 && i <= pos && cl >= pos {
 				// This pair encloses pos.
 				if aPair {
-					return Range{i, cl + 1}
+					return Range{Start: i, End: cl + 1}
 				}
-				return Range{i + 1, cl}
+				return Range{Start: i + 1, End: cl}
 			}
 		}
 		if text[i] == close {
 			op := findMatchBackward(text, i, open, close)
 			if op >= 0 && op <= pos && i >= pos {
 				if aPair {
-					return Range{op, i + 1}
+					return Range{Start: op, End: i + 1}
 				}
-				return Range{op + 1, i}
+				return Range{Start: op + 1, End: i}
 			}
 		}
 	}
 
-	return Range{pos, pos}
+	return Range{Start: pos, End: pos}
 }
 
 // ---------------------------------------------------------------------------
@@ -277,7 +277,7 @@ func TagA(text []rune, pos int) Range {
 func tagTextObj(text []rune, pos int, aTag bool) Range {
 	n := len(text)
 	if n == 0 || pos < 0 || pos >= n {
-		return Range{0, 0}
+		return Range{Start: 0, End: 0}
 	}
 
 	// Find the nearest tag pair. We scan backward for a closing tag
@@ -305,7 +305,7 @@ func tagTextObj(text []rune, pos int, aTag bool) Range {
 	}
 
 	if closeStart < 0 || tagName == "" {
-		return Range{pos, pos}
+		return Range{Start: pos, End: pos}
 	}
 
 	// Step 2: find the matching opening tag <tagname ...> before closeStart.
@@ -347,14 +347,14 @@ func tagTextObj(text []rune, pos int, aTag bool) Range {
 	}
 
 	if openStart < 0 {
-		return Range{pos, pos}
+		return Range{Start: pos, End: pos}
 	}
 
 	if aTag {
-		return Range{openStart, closeEnd}
+		return Range{Start: openStart, End: closeEnd}
 	}
 	// inner: content between > and <
-	return Range{openEnd, closeStart}
+	return Range{Start: openEnd, End: closeStart}
 }
 
 // ---------------------------------------------------------------------------
@@ -375,7 +375,7 @@ func ParagraphA(text []rune, pos int) Range {
 func paragraphTextObj(text []rune, pos int, aParagraph bool) Range {
 	n := len(text)
 	if n == 0 {
-		return Range{0, 0}
+		return Range{Start: 0, End: 0}
 	}
 
 	// Find the start of the current paragraph.
@@ -409,5 +409,5 @@ func paragraphTextObj(text []rune, pos int, aParagraph bool) Range {
 		}
 	}
 
-	return Range{paraStart, paraEnd}
+	return Range{Start: paraStart, End: paraEnd}
 }

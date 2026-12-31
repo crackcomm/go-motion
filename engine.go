@@ -91,10 +91,11 @@ const (
 // It is stateful across calls: call Process() for each keypress.
 // The zero value is ready to use.
 type Engine struct {
-	state engineState
-	op    Op
-	count int
-	kind  TextObjKind // inner or a (for text object)
+	state   engineState
+	op      Op
+	count   int // pre-operator count (e.g. 2 in 2d3w)
+	opCount int // post-operator count (e.g. 3 in 2d3w)
+	kind    TextObjKind
 
 	// Char search repeat state.
 	lastChar rune
@@ -105,12 +106,20 @@ type Engine struct {
 	pending []rune
 }
 
+func (e *Engine) effectiveCount() int {
+	return max(e.count, 1) * max(e.opCount, 1)
+}
+
+func (e *Engine) hasExplicitCount() bool {
+	return e.count > 0 || e.opCount > 0
+}
+
 // Pending returns true if the engine is in the middle of a key sequence
-// (operator pending, g-prefix, text object, or char search).
+// (count, operator pending, g-prefix, text object, or char search).
 // Applications can check this to decide whether to route the next key
 // to the engine or handle it directly.
 func (e *Engine) Pending() bool {
-	return e.state != stIdle
+	return e.state != stIdle || e.count > 0 || e.opCount > 0
 }
 
 // Status returns the pending key sequence as typed, for status-line display
@@ -126,6 +135,7 @@ func (e *Engine) Reset() {
 	e.state = stIdle
 	e.op = OpNone
 	e.count = 0
+	e.opCount = 0
 	e.kind = TextObjInner
 	e.pending = e.pending[:0]
 }
@@ -150,25 +160,26 @@ func (e *Engine) Process(text []rune, cursor int, key Key) Result {
 		return e.cancel()
 	}
 
-	// Count digits: 1-9 start a count, 0 continues one.
+	// Count digits are parsed only in stIdle and stOp (never in stChar,
+	// stTextObj, or stG so f0-f9 and d20/2d0 work properly).
 	if r >= '0' && r <= '9' {
-		if r == '0' && e.count == 0 && e.state != stOp && e.state != stG {
-			// 0 at the start (no count yet) is a motion, not a digit.
-			// But after an operator, 0 is a digit for d0, c0, y0.
-			// We handle it below as motionZero.
-		} else {
-			if e.count > 0 || r != '0' {
+		switch e.state {
+		case stIdle:
+			if r != '0' || e.count > 0 {
 				e.count = e.count*10 + int(r-'0')
+				e.record(r)
+				return Result{Kind: ResultNone}
+			}
+		case stOp:
+			if r != '0' || e.opCount > 0 {
+				e.opCount = e.opCount*10 + int(r-'0')
 				e.record(r)
 				return Result{Kind: ResultNone}
 			}
 		}
 	}
 
-	cnt := e.count
-	if cnt == 0 {
-		cnt = 1
-	}
+	cnt := e.effectiveCount()
 
 	switch e.state {
 	case stIdle:
@@ -300,15 +311,16 @@ func (e *Engine) handleIdle(text []rune, cursor int, r rune, cnt int) Result {
 		return Result{Kind: ResultNone}
 	case 'Y':
 		e.record('Y')
-		return e.lineOp(text, cursor, OpYank, cnt)
+		e.op = OpYank
+		return e.execute(text, cursor, motionDollar, cnt)
 
 	case 'G':
-		// G without count: go to end of buffer.
+		// G without count: go to last line.
 		// With count: go to that line number.
-		if e.count == 0 {
+		if !e.hasExplicitCount() {
 			return e.navigateMotion(text, cursor, motionG, 0)
 		}
-		return e.navigateMotion(text, cursor, motionGG, e.count)
+		return e.navigateMotion(text, cursor, motionGG, cnt)
 
 	// G prefix.
 	case 'g':
@@ -318,15 +330,22 @@ func (e *Engine) handleIdle(text []rune, cursor int, r rune, cnt int) Result {
 
 	case 'x':
 		e.Reset()
-		if cursor < len(text) {
-			return Result{Kind: ResultExecute, Op: OpDelete, Range: Range{cursor, min(cursor+cnt, len(text))}}
+		start, end := lineBounds(text, cursor)
+		if start == end || cursor >= end {
+			return Result{Kind: ResultNone}
 		}
+		return Result{Kind: ResultExecute, Op: OpDelete, Range: Range{Start: cursor, End: min(cursor+cnt, end)}}
 
 	case 'X':
 		e.Reset()
-		if cursor > 0 && len(text) > 0 {
-			return Result{Kind: ResultExecute, Op: OpDelete, Range: Range{max(cursor-cnt, 0), cursor}}
+		start, _ := lineBounds(text, cursor)
+		if cursor <= start {
+			return Result{Kind: ResultNone}
 		}
+		return Result{Kind: ResultExecute, Op: OpDelete, Range: Range{Start: max(cursor-cnt, start), End: cursor}}
+	}
+	if e.hasExplicitCount() {
+		e.Reset()
 	}
 	return Result{Kind: ResultNone}
 }
@@ -395,10 +414,10 @@ func (e *Engine) handleOp(text []rune, cursor int, r rune, cnt int) Result {
 		return e.execute(text, cursor, motionPercent, cnt)
 
 	case r == 'G':
-		if e.count == 0 {
+		if !e.hasExplicitCount() {
 			return e.execute(text, cursor, motionG, 0)
 		}
-		return e.execute(text, cursor, motionGG, e.count)
+		return e.execute(text, cursor, motionGG, cnt)
 
 		// Char search with operator.
 	case r == 'f':
@@ -450,103 +469,28 @@ func (e *Engine) handleOp(text []rune, cursor int, r rune, cnt int) Result {
 // lineOp executes a linewise operator (dd, cc, yy).
 func (e *Engine) lineOp(text []rune, cursor int, op Op, count int) Result {
 	n := len(text)
+	e.Reset()
 	if n == 0 {
-		e.Reset()
+		if op == OpChange {
+			return Result{
+				Kind:   ResultExecute,
+				Op:     op,
+				Range:  Range{Start: 0, End: 0, Linewise: true},
+				Insert: true,
+			}
+		}
 		return Result{Kind: ResultNone}
 	}
 
-	cursor = min(max(cursor, 0), n)
+	cursor = max(0, min(cursor, n))
+	ls, _ := lineBounds(text, cursor)
+	endLine := moveLineStart(text, cursor, max(count, 1)-1)
+	_, le := lineBounds(text, endLine)
 
-	// Cursor at n means the trailing empty line.
-	if cursor == n && n > 0 && text[n-1] == '\n' {
-		e.Reset()
-		if op != OpDelete {
-			return Result{Kind: ResultNone}
-		}
-		return Result{
-			Kind:   ResultExecute,
-			Op:     op,
-			Range:  Range{n - 1, n},
-			Insert: false,
-		}
-	}
-
-	start := cursor
-	for start > 0 && text[start-1] != '\n' {
-		start--
-	}
-
-	end := cursor
-	// Loop `count` times to support numbers like 3dd, 2yy
-	for range count {
-		for end < n && text[end] != '\n' {
-			end++
-		}
-		if end < n {
-			end++ // include the \n
-		} else {
-			break
-		}
-	}
-
-	// Last content line (no trailing \n): include the preceding \n
-	// so the line count decreases. cc and yy keep the preceding \n.
-	if end == n && (n == 0 || text[n-1] != '\n') && start > 0 && op == OpDelete {
-		start--
-	}
-
-	// cc: change content only, preserve \n and leading whitespace.
-	// Range goes from first non-blank (within this line) to the
-	// newline (exclusive). Unlike FirstNonBlank, we stay strictly
-	// within the current line so empty/blank lines don't bleed into
-	// the next line's content.
-	if op == OpChange {
-		lineStart := start
-		// Find the \n ending this line (exclusive bound).
-		lineEnd := lineStart
-		for lineEnd < n && text[lineEnd] != '\n' {
-			lineEnd++
-		}
-		// Empty line (no content between start and \n) — no-op.
-		if lineEnd == lineStart {
-			e.Reset()
-			return Result{
-				Kind:   ResultExecute,
-				Op:     op,
-				Range:  Range{lineStart, lineStart},
-				Insert: true,
-			}
-		}
-		// Find first non-whitespace within this line only.
-		fnb := lineStart
-		for fnb < lineEnd && (text[fnb] == ' ' || text[fnb] == '\t') {
-			fnb++
-		}
-		// If line is all whitespace — preserve it, cursor goes to
-		// end of preserved whitespace (same position as \n).
-		if fnb == lineEnd {
-			e.Reset()
-			return Result{
-				Kind:   ResultExecute,
-				Op:     op,
-				Range:  Range{lineEnd, lineEnd},
-				Insert: true,
-			}
-		}
-		e.Reset()
-		return Result{
-			Kind:   ResultExecute,
-			Op:     op,
-			Range:  Range{fnb, lineEnd},
-			Insert: true,
-		}
-	}
-
-	e.Reset()
 	return Result{
 		Kind:   ResultExecute,
 		Op:     op,
-		Range:  Range{start, end},
+		Range:  Range{Start: ls, End: le, Linewise: true},
 		Insert: op == OpChange,
 	}
 }
@@ -559,26 +503,14 @@ func (e *Engine) handleG(text []rune, cursor int, r rune, cnt int) Result {
 	switch r {
 	case 'g':
 		// gg: go to line N (or line 1 if no count).
-		line := e.count
-		if line == 0 {
-			line = 1
+		line := 1
+		if e.hasExplicitCount() {
+			line = cnt
 		}
 		if e.op != OpNone {
 			return e.execute(text, cursor, motionGG, line)
 		}
 		pos := MoveToLine(text, line)
-		e.Reset()
-		return Result{Kind: ResultNavigate, Cursor: pos}
-
-	case 'G':
-		// G with explicit count: go to line N.
-		// G without count: go to last line.
-		var pos int
-		if e.count == 0 {
-			pos = MoveToEndOfBuffer(text)
-		} else {
-			pos = MoveToLine(text, e.count)
-		}
 		e.Reset()
 		return Result{Kind: ResultNavigate, Cursor: pos}
 
@@ -724,7 +656,7 @@ func resolveTextObjRange(text []rune, cursor int, kind TextObjKind, delim TextOb
 		return TagA(text, cursor)
 	}
 
-	return Range{cursor, cursor}
+	return Range{Start: cursor, End: cursor}
 }
 
 // ---------------------------------------------------------------------------
@@ -788,10 +720,18 @@ func (e *Engine) navigateChar(text []rune, cursor int, ch rune, dir int, till bo
 // ---------------------------------------------------------------------------
 
 func (e *Engine) execute(text []rune, cursor int, mt motionType, count int) Result {
-	rng := resolveMotionRange(text, cursor, mt, count)
 	op := e.op
+	rng := resolveMotionRange(text, cursor, op, mt, count)
 	e.Reset()
-	if rng.Start == rng.End {
+	if rng.Start == rng.End && !rng.Linewise {
+		if op == OpChange && (mt == motionDollar || mt == motionG_) {
+			return Result{
+				Kind:   ResultExecute,
+				Op:     op,
+				Range:  rng,
+				Insert: true,
+			}
+		}
 		return Result{Kind: ResultNone}
 	}
 	return Result{
@@ -963,6 +903,31 @@ func moveVertical(text []rune, cursor int, count int) int {
 // Char search position resolution (for navigation)
 // ---------------------------------------------------------------------------
 
+func moveLineStart(text []rune, cursor int, delta int) int {
+	n := len(text)
+	if n == 0 {
+		return 0
+	}
+	lineStart := LineStart(text, cursor)
+	if delta > 0 {
+		for range delta {
+			_, term := lineBounds(text, lineStart)
+			if term >= n {
+				break
+			}
+			lineStart = term + 1
+		}
+	} else if delta < 0 {
+		for range -delta {
+			if lineStart == 0 {
+				break
+			}
+			lineStart = LineStart(text, lineStart-1)
+		}
+	}
+	return lineStart
+}
+
 func resolveCharPos(text []rune, cursor int, ch rune, dir int, till bool, count int) int {
 	pos := cursor
 	for range count {
@@ -981,7 +946,7 @@ func resolveCharPos(text []rune, cursor int, ch rune, dir int, till bool, count 
 			}
 		}
 		if next < 0 {
-			return pos // not found, stay at last successful position
+			return -1
 		}
 		pos = next
 	}
@@ -992,92 +957,123 @@ func resolveCharPos(text []rune, cursor int, ch rune, dir int, till bool, count 
 // Motion range resolution (for operator + motion)
 // ---------------------------------------------------------------------------
 
-func resolveMotionRange(text []rune, cursor int, mt motionType, count int) Range {
+func resolveMotionRange(text []rune, cursor int, op Op, mt motionType, count int) Range {
 	dest := resolveMotionPos(text, cursor, mt, count)
 
 	switch mt {
-	case motionGG, motionG, motionJ, motionK:
-		// Linewise: from LineStart(cursor) to end of destination line.
-		start, end := min(LineStart(text, cursor), dest), max(LineStart(text, cursor), dest)
-		// Extend end to include the full line.
-		lineEndPos := end
-		for lineEndPos < len(text) && text[lineEndPos] != '\n' {
-			lineEndPos++
+	case motionJ:
+		srcLine := LineStart(text, cursor)
+		destLine := moveLineStart(text, cursor, count)
+		if destLine == srcLine {
+			return Range{Start: cursor, End: cursor}
 		}
-		if lineEndPos < len(text) {
-			lineEndPos++ // include the \n
+		_, le := lineBounds(text, destLine)
+		return Range{Start: srcLine, End: le, Linewise: true}
+
+	case motionK:
+		srcLine := LineStart(text, cursor)
+		destLine := moveLineStart(text, cursor, -count)
+		if destLine == srcLine {
+			return Range{Start: cursor, End: cursor}
 		}
-		return Range{start, lineEndPos}
+		_, le := lineBounds(text, srcLine)
+		return Range{Start: destLine, End: le, Linewise: true}
+
+	case motionGG, motionG:
+		srcLine := LineStart(text, cursor)
+		destLine := LineStart(text, dest)
+		lo, hi := min(srcLine, destLine), max(srcLine, destLine)
+		_, le := lineBounds(text, hi)
+		return Range{Start: lo, End: le, Linewise: true}
 
 	case motionH, motionL:
 		return rangeFromCursor(text, cursor, dest, false)
 
-	case motionW, motionB, motionBigW, motionBigB, motionGe, motionBigGe:
-		switch mt {
-		case motionW:
-			dest = nextWordStartOp(text, cursor, count)
-		case motionBigW:
-			dest = nextBigwordStartOp(text, cursor, count)
+	case motionW:
+		if op == OpChange {
+			d, incl := changeWordEnd(text, cursor, count, Classify)
+			if incl && d == cursor && cursor < len(text) && text[cursor] != '\n' {
+				return Range{Start: cursor, End: cursor + 1}
+			}
+			return rangeFromCursor(text, cursor, d, incl)
 		}
+		return rangeFromCursor(text, cursor, nextWordStartOp(text, cursor, count), false)
+
+	case motionBigW:
+		if op == OpChange {
+			d, incl := changeWordEnd(text, cursor, count, ClassifyBigword)
+			if incl && d == cursor && cursor < len(text) && text[cursor] != '\n' {
+				return Range{Start: cursor, End: cursor + 1}
+			}
+			return rangeFromCursor(text, cursor, d, incl)
+		}
+		return rangeFromCursor(text, cursor, nextBigwordStartOp(text, cursor, count), false)
+
+	case motionB, motionBigB:
 		return rangeFromCursor(text, cursor, dest, false)
 
 	case motionE, motionBigE:
+		if cursor < len(text) && text[cursor] != '\n' && dest == cursor {
+			return Range{Start: cursor, End: cursor + 1}
+		}
 		return rangeFromCursor(text, cursor, dest, true)
 
+	case motionGe, motionBigGe:
+		if dest <= cursor && cursor < len(text) && text[cursor] != '\n' {
+			return Range{Start: dest, End: cursor + 1}
+		}
+		return rangeFromCursor(text, cursor, dest, false)
+
 	case motionZero:
-		// d0: delete from line start to cursor, exclusive of cursor.
 		start := LineStart(text, cursor)
-		return Range{start, cursor}
+		return Range{Start: start, End: max(start, cursor)}
 
 	case motionCaret:
-		// d^: delete from first non-blank to cursor, exclusive of cursor.
-		start := FirstNonBlank(text, cursor)
-		return Range{start, cursor}
+		target := FirstNonBlank(text, cursor)
+		return rangeFromCursor(text, cursor, target, false)
 
 	case motionDollar:
-		// d$: delete from cursor to end of line, inclusive.
 		end := LineEnd(text, cursor)
 		if count > 1 {
-			pos := moveVertical(text, cursor, count-1)
-			if pos == cursor {
-				return Range{cursor, cursor}
+			srcLine := LineStart(text, cursor)
+			destLine := moveLineStart(text, cursor, count-1)
+			if destLine == srcLine {
+				return Range{Start: cursor, End: cursor}
 			}
-			end = LineEnd(text, pos)
+			end = LineEnd(text, destLine)
 		}
-		if end < len(text) && text[end] != '\n' {
-			end++ // include the last char
-		}
-		return Range{cursor, end}
-
-	case motionG_:
-		// dg_: delete from cursor to last non-blank, inclusive.
-		end := LastNonBlank(text, cursor)
 		if end < len(text) && text[end] != '\n' {
 			end++
 		}
-		return Range{cursor, end}
+		if cursor >= end {
+			return Range{Start: cursor, End: cursor}
+		}
+		return Range{Start: cursor, End: end}
+
+	case motionG_:
+		end := LastNonBlank(text, cursor)
+		if end == cursor && cursor < len(text) && text[cursor] != '\n' {
+			return Range{Start: cursor, End: cursor + 1}
+		}
+		return rangeFromCursor(text, cursor, end, true)
 
 	case motionOBrace, motionCBrace:
-		dest := resolveMotionPos(text, cursor, mt, count)
 		return rangeFromCursor(text, cursor, dest, false)
 
 	case motionPercent:
 		return rangeFromCursor(text, cursor, dest, true)
 
 	case motionF, motionBwdF:
-		// f/F: exclusive of the found char? Actually in vim, df{char} deletes
-		// UP TO AND INCLUDING the found char. So it's inclusive.
 		return rangeFromCursor(text, cursor, dest, true)
 
 	case motionT, motionBwdT:
-		// t/T: exclusive of the found char (land before it).
 		return rangeFromCursor(text, cursor, dest, false)
 
 	case motionX:
-		return Range{cursor, min(cursor+count, len(text))}
+		return Range{Start: cursor, End: min(cursor+count, len(text))}
 
 	case motionXBack:
-		return Range{max(cursor-count, 0), cursor}
+		return Range{Start: max(cursor-count, 0), End: cursor}
 	}
 
 	return rangeFromCursor(text, cursor, dest, false)
@@ -1087,7 +1083,7 @@ func resolveMotionRange(text []rune, cursor int, mt motionType, count int) Range
 // If inclusive, the range extends one past dest to include it.
 func rangeFromCursor(text []rune, cursor int, dest int, inclusive bool) Range {
 	if dest == cursor {
-		return Range{cursor, cursor}
+		return Range{Start: cursor, End: cursor}
 	}
 
 	start, end := min(cursor, dest), max(cursor, dest)
@@ -1095,7 +1091,7 @@ func rangeFromCursor(text []rune, cursor int, dest int, inclusive bool) Range {
 		end++
 	}
 
-	return Range{start, end}
+	return Range{Start: start, End: end}
 }
 
 // ---------------------------------------------------------------------------
@@ -1105,7 +1101,7 @@ func rangeFromCursor(text []rune, cursor int, dest int, inclusive bool) Range {
 func resolveCharRange(text []rune, cursor int, ch rune, dir int, till bool, count int) Range {
 	dest := resolveCharPos(text, cursor, ch, dir, till, count)
 	if dest < 0 {
-		return Range{cursor, cursor}
+		return Range{Start: cursor, End: cursor}
 	}
 	// Forward searches (f, t) are inclusive. Backward searches (F, T) are exclusive.
 	inclusive := dir > 0

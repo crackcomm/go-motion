@@ -3,10 +3,25 @@ package motion
 // Range represents an interval [Start, End) for operator application.
 // Start ≤ End always holds. For forward motions, Start is the cursor
 // and End is the motion destination. For backward motions, Start is
-// the motion destination and End is the cursor. For linewise operations
-// (dd, cc, yy), the range covers the entire line.
+// the motion destination and End is the cursor. When Linewise is true,
+// operators expand [Start, End] to cover complete lines.
 type Range struct {
 	Start, End int
+	Linewise   bool
+}
+
+// RegisterType indicates whether register text is characterwise or linewise.
+type RegisterType int
+
+const (
+	Charwise RegisterType = iota
+	Linewise
+)
+
+// Register stores yanked or deleted text alongside its motion type.
+type Register struct {
+	Text string
+	Type RegisterType
 }
 
 // Op represents a text operation that can be composed with a motion.

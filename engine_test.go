@@ -109,10 +109,10 @@ func TestWordInner(t *testing.T) {
 		pos  int
 		want Range
 	}{
-		{0, Range{0, 5}},    // iw from 'h': "hello"
-		{2, Range{0, 5}},    // iw from middle: "hello"
-		{6, Range{6, 11}},   // iw from 'w': "world"
-		{11, Range{12, 15}}, // iw from space: "foo" (forward from whitespace)
+		{0, Range{Start: 0, End: 5}},    // iw from 'h': "hello"
+		{2, Range{Start: 0, End: 5}},    // iw from middle: "hello"
+		{6, Range{Start: 6, End: 11}},   // iw from 'w': "world"
+		{11, Range{Start: 12, End: 15}}, // iw from space: "foo" (forward from whitespace)
 	}
 	for _, c := range cases {
 		got := WordInner(text, c.pos)
@@ -129,9 +129,9 @@ func TestWordA(t *testing.T) {
 		pos  int
 		want Range
 	}{
-		{0, Range{0, 6}},  // aw from 'h': "hello "
-		{2, Range{0, 6}},  // aw from middle: "hello "
-		{6, Range{6, 12}}, // aw from 'w': "world "
+		{0, Range{Start: 0, End: 6}},  // aw from 'h': "hello "
+		{2, Range{Start: 0, End: 6}},  // aw from middle: "hello "
+		{6, Range{Start: 6, End: 12}}, // aw from 'w': "world "
 	}
 	for _, c := range cases {
 		got := WordA(text, c.pos)
@@ -148,8 +148,8 @@ func TestQuoteInner(t *testing.T) {
 		pos  int
 		want Range
 	}{
-		{8, Range{7, 12}}, // i" from 'o': content is "world"
-		{6, Range{7, 12}}, // i" from opening quote: content
+		{8, Range{Start: 7, End: 12}}, // i" from 'o': content is "world"
+		{6, Range{Start: 7, End: 12}}, // i" from opening quote: content
 	}
 	for _, c := range cases {
 		got := QuoteInner(text, c.pos, '"')
@@ -166,7 +166,7 @@ func TestQuoteA(t *testing.T) {
 		pos  int
 		want Range
 	}{
-		{8, Range{6, 13}}, // a" from 'o': "world" plus quotes (exclusive end)
+		{8, Range{Start: 6, End: 13}}, // a" from 'o': "world" plus quotes (exclusive end)
 	}
 	for _, c := range cases {
 		got := QuoteA(text, c.pos, '"')
@@ -183,10 +183,10 @@ func TestPairInner(t *testing.T) {
 		pos  int
 		want Range
 	}{
-		{4, Range{4, 12}}, // i( from 'b' in "bar(baz)": outer content "bar(baz)"
-		{8, Range{8, 11}}, // i( from 'a' in "baz": inner content "baz"
-		{3, Range{4, 12}}, // i( from '(': outer content "bar(baz)"
-		{0, Range{0, 0}},  // outside any pair
+		{4, Range{Start: 4, End: 12}}, // i( from 'b' in "bar(baz)": outer content "bar(baz)"
+		{8, Range{Start: 8, End: 11}}, // i( from 'a' in "baz": inner content "baz"
+		{3, Range{Start: 4, End: 12}}, // i( from '(': outer content "bar(baz)"
+		{0, Range{Start: 0, End: 0}},  // outside any pair
 	}
 	for _, c := range cases {
 		got := PairInner(text, c.pos, '(', ')')
@@ -200,7 +200,7 @@ func TestPairInner(t *testing.T) {
 func TestPairA(t *testing.T) {
 	text := []rune("foo(bar)qux")
 	got := PairA(text, 4, '(', ')')
-	want := Range{3, 8} // "(bar)" including parens
+	want := Range{Start: 3, End: 8} // "(bar)" including parens
 	if got != want {
 		t.Errorf("PairA = {Start=%d,End=%d}, want {Start=%d,End=%d}", got.Start, got.End, want.Start, want.End)
 	}
@@ -208,8 +208,8 @@ func TestPairA(t *testing.T) {
 
 func TestParagraphInner(t *testing.T) {
 	text := []rune("abc\n\n123\n456\n\n789")
-	got := ParagraphInner(text, 8) // inside para 2
-	want := Range{5, 12}           // "123\n456"
+	got := ParagraphInner(text, 8)   // inside para 2
+	want := Range{Start: 5, End: 12} // "123\n456"
 	if got != want {
 		t.Errorf("ParagraphInner = {Start=%d,End=%d}, want {Start=%d,End=%d}", got.Start, got.End, want.Start, want.End)
 	}
@@ -218,7 +218,7 @@ func TestParagraphInner(t *testing.T) {
 func TestParagraphA(t *testing.T) {
 	text := []rune("abc\n\n123\n456\n\n789")
 	got := ParagraphA(text, 8)
-	want := Range{3, 14} // includes surrounding blank lines
+	want := Range{Start: 3, End: 14} // includes surrounding blank lines
 	if got != want {
 		t.Errorf("ParagraphA = {Start=%d,End=%d}, want {Start=%d,End=%d}", got.Start, got.End, want.Start, want.End)
 	}
@@ -244,7 +244,7 @@ func TestApplyOp(t *testing.T) {
 			op:     OpDelete,
 			text:   "hello world",
 			cursor: 0,
-			r:      Range{0, 5},
+			r:      Range{Start: 0, End: 5},
 			want:   " world",
 			newCur: 0,
 		},
@@ -253,7 +253,7 @@ func TestApplyOp(t *testing.T) {
 			op:     OpChange,
 			text:   "hello world",
 			cursor: 0,
-			r:      Range{0, 5},
+			r:      Range{Start: 0, End: 5},
 			want:   " world",
 			newCur: 0,
 			insert: true,
@@ -263,7 +263,7 @@ func TestApplyOp(t *testing.T) {
 			op:     OpYank,
 			text:   "hello world",
 			cursor: 0,
-			r:      Range{0, 5},
+			r:      Range{Start: 0, End: 5},
 			want:   "hello world",
 			newCur: 0,
 		},
@@ -272,7 +272,7 @@ func TestApplyOp(t *testing.T) {
 			op:     OpDelete,
 			text:   "hello",
 			cursor: 0,
-			r:      Range{0, 0},
+			r:      Range{Start: 0, End: 0},
 			want:   "hello",
 			newCur: 0,
 		},
@@ -288,8 +288,8 @@ func TestApplyOp(t *testing.T) {
 		if result.Insert != c.insert {
 			t.Errorf("%s: got insert=%v, want %v", c.name, result.Insert, c.insert)
 		}
-		if c.op == OpYank && result.Yanked != "hello" {
-			t.Errorf("%s: got yanked %q, want %q", c.name, result.Yanked, "hello")
+		if c.op == OpYank && result.Yanked.Text != "hello" {
+			t.Errorf("%s: got yanked %q, want %q", c.name, result.Yanked.Text, "hello")
 		}
 	}
 }
@@ -361,9 +361,12 @@ func TestEngineDD(t *testing.T) {
 	if result2.Op != OpDelete {
 		t.Errorf("dd: got Op=%d, want OpDelete", result2.Op)
 	}
-	// Should delete "hello\n" = positions 0-5
-	if result2.Range.Start != 0 || result2.Range.End != 6 {
-		t.Errorf("dd: got Range=[%d,%d), want [0,6)", result2.Range.Start, result2.Range.End)
+	if !result2.Range.Linewise || result2.Range.Start != 0 || result2.Range.End != 5 {
+		t.Errorf("dd: got Range=%+v, want {Start:0 End:5 Linewise:true}", result2.Range)
+	}
+	ar := ApplyOp(result2.Op, text, 1, result2.Range)
+	if string(ar.Text) != "world\nfoo" || ar.Yanked != (Register{Text: "hello\n", Type: Linewise}) {
+		t.Errorf("dd apply: text=%q yanked=%+v", string(ar.Text), ar.Yanked)
 	}
 }
 
@@ -818,12 +821,12 @@ func TestEngineCharRepeat(t *testing.T) {
 func TestEngineCharSearchPartialCount(t *testing.T) {
 	var e Engine
 	text := []rune("a x b")
-	// 2fx from 0: 'x' appears once, extra count stays on it (doesn't reset)
+	// 2fx from 0: 'x' appears only once, neovim fails without moving cursor
 	e.Process(text, 0, Key('2'))
 	e.Process(text, 0, Key('f'))
 	r := e.Process(text, 0, Key('x'))
-	if r.Kind != ResultNavigate || r.Cursor != 2 {
-		t.Errorf("2fx with 1 x: got Cursor=%d, want 2", r.Cursor)
+	if r.Kind != ResultNone {
+		t.Errorf("2fx with 1 x: got Kind=%d Cursor=%d, want ResultNone", r.Kind, r.Cursor)
 	}
 }
 
@@ -851,7 +854,7 @@ func TestEngineCharSearchTill(t *testing.T) {
 	if r.Kind != ResultExecute {
 		t.Fatalf("dtl: got Kind=%d, want Execute", r.Kind)
 	}
-	if r.Range != (Range{0, 2}) {
+	if r.Range != (Range{Start: 0, End: 2}) {
 		t.Errorf("dtl: got Range=[%d,%d), want [0,2)", r.Range.Start, r.Range.End)
 	}
 }
@@ -954,7 +957,7 @@ func TestEngineLineMotionOperators(t *testing.T) {
 	if r.Kind != ResultExecute {
 		t.Fatalf("d0: got Kind=%d", r.Kind)
 	}
-	if r.Range != (Range{0, 5}) {
+	if r.Range != (Range{Start: 0, End: 5}) {
 		t.Errorf("d0: got Range=[%d,%d), want [0,5)", r.Range.Start, r.Range.End)
 	}
 	// d$ from 0: delete from cursor to end of line
@@ -964,7 +967,7 @@ func TestEngineLineMotionOperators(t *testing.T) {
 	if r.Kind != ResultExecute {
 		t.Fatalf("d$: got Kind=%d", r.Kind)
 	}
-	if r.Range != (Range{0, 11}) {
+	if r.Range != (Range{Start: 0, End: 11}) {
 		t.Errorf("d$: got Range=[%d,%d), want [0,11)", r.Range.Start, r.Range.End)
 	}
 }
@@ -1003,7 +1006,7 @@ func TestEngineWordTextObjOperator(t *testing.T) {
 	if r.Kind != ResultExecute {
 		t.Fatalf("diw: got Kind=%d", r.Kind)
 	}
-	if r.Range != (Range{0, 5}) {
+	if r.Range != (Range{Start: 0, End: 5}) {
 		t.Errorf("diw: got Range=[%d,%d), want [0,5)", r.Range.Start, r.Range.End)
 	}
 	// daw from 6: delete a word "world "
@@ -1014,7 +1017,7 @@ func TestEngineWordTextObjOperator(t *testing.T) {
 	if r.Kind != ResultExecute {
 		t.Fatalf("daw: got Kind=%d", r.Kind)
 	}
-	if r.Range != (Range{6, 12}) {
+	if r.Range != (Range{Start: 6, End: 12}) {
 		t.Errorf("daw: got Range=[%d,%d), want [6,12)", r.Range.Start, r.Range.End)
 	}
 }
@@ -1122,7 +1125,7 @@ func TestEngineX(t *testing.T) {
 	var e Engine
 
 	r := e.Process([]rune("hello"), 0, Key('x'))
-	if r.Kind != ResultExecute || r.Op != OpDelete || r.Range != (Range{0, 1}) {
+	if r.Kind != ResultExecute || r.Op != OpDelete || r.Range != (Range{Start: 0, End: 1}) {
 		t.Fatalf("x at 0: got Kind=%d Op=%d Range=%v", r.Kind, r.Op, r.Range)
 	}
 
@@ -1136,7 +1139,7 @@ func TestEngineX(t *testing.T) {
 		t.Fatalf("2x: count pre-handling returned %d", r.Kind)
 	}
 	r = e.Process([]rune("hello"), 2, Key('x'))
-	if r.Kind != ResultExecute || r.Range != (Range{2, 4}) {
+	if r.Kind != ResultExecute || r.Range != (Range{Start: 2, End: 4}) {
 		t.Errorf("2x: got Range=%v, want [2,4)", r.Range)
 	}
 
@@ -1160,7 +1163,7 @@ func TestEngineXBack(t *testing.T) {
 	var e Engine
 
 	r := e.Process([]rune("hello"), 1, Key('X'))
-	if r.Kind != ResultExecute || r.Op != OpDelete || r.Range != (Range{0, 1}) {
+	if r.Kind != ResultExecute || r.Op != OpDelete || r.Range != (Range{Start: 0, End: 1}) {
 		t.Fatalf("X at 1: got %v", r.Range)
 	}
 
@@ -1174,7 +1177,7 @@ func TestEngineXBack(t *testing.T) {
 		t.Fatalf("2X: count pre-handling returned %d", r.Kind)
 	}
 	r = e.Process([]rune("hello"), 3, Key('X'))
-	if r.Kind != ResultExecute || r.Range != (Range{1, 3}) {
+	if r.Kind != ResultExecute || r.Range != (Range{Start: 1, End: 3}) {
 		t.Errorf("2X: got Range=%v, want [1,3)", r.Range)
 	}
 
@@ -1185,7 +1188,7 @@ func TestEngineXBack(t *testing.T) {
 	}
 	r = e.Process(text, 3, Key('X'))
 	if r.Kind != ResultExecute {
-		// clamp: 3-3 = 0 -> Range{0,3}
+		// clamp: 3-3 = 0 -> Range{Start: 0, End: 3}
 		ar := ApplyOp(OpDelete, text, 3, r.Range)
 		if string(ar.Text) != "lo" || ar.Cursor != 0 {
 			t.Errorf("3X clamped: got %q at %d", string(ar.Text), ar.Cursor)
@@ -1202,7 +1205,7 @@ func TestEngineXBack(t *testing.T) {
 		t.Fatalf("5X: count pre-handling returned %d", r.Kind)
 	}
 	r = e.Process([]rune("ab"), 1, Key('X'))
-	if r.Kind != ResultExecute || r.Range != (Range{0, 1}) {
+	if r.Kind != ResultExecute || r.Range != (Range{Start: 0, End: 1}) {
 		t.Errorf("5X past start: got Range=%v, want [0,1)", r.Range)
 	}
 }
@@ -1332,8 +1335,11 @@ func TestApplyOpChangeEntersInsertMode(t *testing.T) {
 		t.Errorf("cw: op=%d, want OpChange", r.Op)
 	}
 	ar := ApplyOp(OpChange, text, 0, r.Range)
-	if got, want := string(ar.Text), "world"; got != want {
+	if got, want := string(ar.Text), " world"; got != want {
 		t.Errorf("cw: got %q, want %q", got, want)
+	}
+	if ar.Yanked != (Register{Text: "hello", Type: Charwise}) {
+		t.Errorf("cw yanked=%+v, want {hello Charwise}", ar.Yanked)
 	}
 	if !ar.Insert {
 		t.Error("cw: Insert=false, want true")
@@ -1349,14 +1355,14 @@ func TestApplyOpBoundaries(t *testing.T) {
 		want string
 		cur  int
 	}{
-		{"empty range delete", OpDelete, Range{0, 0}, "abc", 0},
-		{"full buffer delete", OpDelete, Range{0, 3}, "", 0},
-		{"last char delete", OpDelete, Range{2, 3}, "ab", 2},
-		{"yank", OpYank, Range{0, 3}, "abc", 0},
-		{"yank empty", OpYank, Range{1, 1}, "abc", 0},
-		{"change", OpChange, Range{0, 3}, "", 0},
-		{"range beyond buffer", OpDelete, Range{0, 10}, "", 0},
-		{"range reversed", OpDelete, Range{3, 1}, "a", 1},
+		{"empty range delete", OpDelete, Range{Start: 0, End: 0}, "abc", 0},
+		{"full buffer delete", OpDelete, Range{Start: 0, End: 3}, "", 0},
+		{"last char delete", OpDelete, Range{Start: 2, End: 3}, "ab", 1},
+		{"yank", OpYank, Range{Start: 0, End: 3}, "abc", 0},
+		{"yank empty", OpYank, Range{Start: 1, End: 1}, "abc", 0},
+		{"change", OpChange, Range{Start: 0, End: 3}, "", 0},
+		{"range beyond buffer", OpDelete, Range{Start: 0, End: 10}, "", 0},
+		{"range reversed", OpDelete, Range{Start: 3, End: 1}, "a", 0},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
@@ -1461,8 +1467,8 @@ func TestOperatorYank(t *testing.T) {
 					if got := string(ar.Text); got != c.text {
 						t.Errorf("%s: text changed: got %q", c.name, got)
 					}
-					if ar.Yanked != c.want {
-						t.Errorf("%s: yanked=%q, want %q", c.name, ar.Yanked, c.want)
+					if ar.Yanked.Text != c.want {
+						t.Errorf("%s: yanked=%q, want %q", c.name, ar.Yanked.Text, c.want)
 					}
 				}
 			}
@@ -1932,14 +1938,14 @@ func TestEngineC(t *testing.T) {
 			text:  []rune("hello world"),
 			pos:   2,
 			count: 1,
-			want:  Result{Kind: ResultExecute, Op: OpChange, Range: Range{2, 11}, Insert: true},
+			want:  Result{Kind: ResultExecute, Op: OpChange, Range: Range{Start: 2, End: 11}, Insert: true},
 		},
 		{
 			desc:  "C from start of line",
 			text:  []rune("hello\nworld"),
 			pos:   6,
 			count: 1,
-			want:  Result{Kind: ResultExecute, Op: OpChange, Range: Range{6, 11}, Insert: true},
+			want:  Result{Kind: ResultExecute, Op: OpChange, Range: Range{Start: 6, End: 11}, Insert: true},
 		},
 	}
 
@@ -1966,18 +1972,18 @@ func TestEngineY(t *testing.T) {
 		want  Result
 	}{
 		{
-			desc:  "Y from middle of line",
+			desc:  "Y from middle of line (neovim y$)",
 			text:  []rune("hello world"),
 			pos:   2,
 			count: 1,
-			want:  Result{Kind: ResultExecute, Op: OpYank, Range: Range{0, 11}, Insert: false},
+			want:  Result{Kind: ResultExecute, Op: OpYank, Range: Range{Start: 2, End: 11}, Insert: false},
 		},
 		{
 			desc:  "Y from start of line",
 			text:  []rune("hello\nworld"),
 			pos:   6,
 			count: 1,
-			want:  Result{Kind: ResultExecute, Op: OpYank, Range: Range{6, 11}, Insert: false},
+			want:  Result{Kind: ResultExecute, Op: OpYank, Range: Range{Start: 6, End: 11}, Insert: false},
 		},
 	}
 
@@ -1990,6 +1996,133 @@ func TestEngineY(t *testing.T) {
 			got := e.Process(c.text, c.pos, 'Y')
 			if got != c.want {
 				t.Errorf("got %+v, want %+v", got, c.want)
+			}
+		})
+	}
+}
+
+func TestEngineCountsAndCharDigits(t *testing.T) {
+	var e Engine
+	// 2d3w == 6w
+	text := []rune("a b c d e f g")
+	e.Process(text, 0, '2')
+	if !e.Pending() {
+		t.Fatal("expected Pending() true after count digit")
+	}
+	e.Process(text, 0, 'd')
+	e.Process(text, 0, '3')
+	r := e.Process(text, 0, 'w')
+	if r.Kind != ResultExecute {
+		t.Fatalf("2d3w: got %+v", r)
+	}
+	if got := string(ApplyOp(r.Op, text, 0, r.Range).Text); got != "g" {
+		t.Errorf("2d3w: got %q, want %q", got, "g")
+	}
+
+	// 2d0 treats 0 as motionZero, not count 20
+	e.Reset()
+	text = []rune("abcdef")
+	e.Process(text, 4, '2')
+	e.Process(text, 4, 'd')
+	r = e.Process(text, 4, '0')
+	if r.Kind != ResultExecute || r.Range != (Range{Start: 0, End: 4}) {
+		t.Errorf("2d0: got %+v, want [0,4)", r)
+	}
+
+	// f5 and df5 treat digit as target char
+	e.Reset()
+	text = []rune("abc5def")
+	e.Process(text, 0, 'f')
+	r = e.Process(text, 0, '5')
+	if r.Kind != ResultNavigate || r.Cursor != 3 {
+		t.Errorf("f5: got %+v, want Navigate(3)", r)
+	}
+	e.Reset()
+	e.Process(text, 0, 'd')
+	e.Process(text, 0, 'f')
+	r = e.Process(text, 0, '5')
+	if r.Kind != ResultExecute || string(ApplyOp(r.Op, text, 0, r.Range).Text) != "def" {
+		t.Errorf("df5: got %+v", r)
+	}
+
+	// Unknown key in idle resets count
+	e.Reset()
+	e.Process(text, 0, '5')
+	r = e.Process(text, 0, '?')
+	if r.Kind != ResultNone || e.Pending() {
+		t.Errorf("unknown key after count: got %+v pending=%v", r, e.Pending())
+	}
+
+	// gG cancels
+	e.Reset()
+	e.Process(text, 0, 'g')
+	r = e.Process(text, 0, 'G')
+	if r.Kind != ResultCancel {
+		t.Errorf("gG: got %+v, want ResultCancel", r)
+	}
+}
+
+func TestEngineOperatorRegressions(t *testing.T) {
+	run := func(name, input string, pos int, seq string, wantText string, wantYanked Register, wantInsert bool) {
+		t.Run(name, func(t *testing.T) {
+			var e Engine
+			text := []rune(input)
+			var r Result
+			for _, k := range seq {
+				r = e.Process(text, pos, Key(k))
+			}
+			if r.Kind != ResultExecute {
+				t.Fatalf("%s: got Kind=%d, want ResultExecute", seq, r.Kind)
+			}
+			ar := ApplyOp(r.Op, text, pos, r.Range)
+			if string(ar.Text) != wantText {
+				t.Errorf("text = %q, want %q", string(ar.Text), wantText)
+			}
+			if ar.Yanked != wantYanked {
+				t.Errorf("yanked = %+v, want %+v", ar.Yanked, wantYanked)
+			}
+			if ar.Insert != wantInsert {
+				t.Errorf("insert = %v, want %v", ar.Insert, wantInsert)
+			}
+		})
+	}
+
+	run("dw last word on line", "hello\nworld", 0, "dw", "\nworld", Register{Text: "hello", Type: Charwise}, false)
+	run("dw with trailing spaces", "hello   \nworld", 0, "dw", "\nworld", Register{Text: "hello   ", Type: Charwise}, false)
+	run("cw on spaces", "   world", 0, "cw", "world", Register{Text: "   ", Type: Charwise}, true)
+	run("cw at end of word", "hello world", 4, "cw", "hell world", Register{Text: "o", Type: Charwise}, true)
+	run("de 1-char at eof", "a", 0, "de", "", Register{Text: "a", Type: Charwise}, false)
+	run("dge", "foo bar", 4, "dge", "foar", Register{Text: "o b", Type: Charwise}, false)
+	run("d^ from col 0", "   hello", 0, "d^", "hello", Register{Text: "   ", Type: Charwise}, false)
+	run("dk mid line2", "abcdef\n123456", 10, "dk", "", Register{Text: "abcdef\n123456\n", Type: Linewise}, false)
+	run("cj 3 lines", "line1\nline2\nline3", 0, "cj", "\nline3", Register{Text: "line1\nline2\n", Type: Linewise}, true)
+	run("2cc indented", "  aaa\n  bbb\nccc", 0, "2cc", "  \nccc", Register{Text: "  aaa\n  bbb\n", Type: Linewise}, true)
+	run("2dd trailing empty", "a\nb\n", 2, "2dd", "a", Register{Text: "b\n\n", Type: Linewise}, false)
+	run("C on empty line", "a\n\nb", 2, "C", "a\n\nb", Register{}, true)
+	run("cc on trailing empty", "a\n", 2, "cc", "a\n", Register{Text: "\n", Type: Linewise}, true)
+	run("5x clamped to line", "ab\ncd", 1, "5x", "a\ncd", Register{Text: "b", Type: Charwise}, false)
+
+	// No-ops
+	noops := []struct {
+		name, input string
+		pos         int
+		seq         string
+	}{
+		{"x on empty line", "a\n\nb", 2, "x"},
+		{"X at col 0 line2", "ab\ncd", 3, "X"},
+		{"dj on last line", "a\nb", 2, "dj"},
+		{"dk on first line", "a\nb", 0, "dk"},
+		{"d2$ on single line", "hello world", 0, "d2$"},
+	}
+	for _, c := range noops {
+		t.Run(c.name, func(t *testing.T) {
+			var e Engine
+			var r Result
+			for _, k := range c.seq {
+				r = e.Process([]rune(c.input), c.pos, Key(k))
+			}
+			if r.Kind != ResultNone {
+				t.Errorf("%s: got %+v, want ResultNone", c.name, r)
 			}
 		})
 	}
