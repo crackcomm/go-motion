@@ -2419,3 +2419,166 @@ func TestEnginePaste(t *testing.T) {
 	run("visual line p charwise reg", "hello\nworld", 6, Register{Text: "hello", Type: Charwise}, "Vp", "hello\nhello", 6, Register{Text: "world\n", Type: Linewise}, false)
 	run("visual char p linewise reg", "hello\nworld", 6, Register{Text: "hello\n", Type: Linewise}, "viwp", "hello\n\nhello\n", 7, charWord, false)
 }
+
+func TestEngineDotRepeat(t *testing.T) {
+	run := func(name string, fn func(t *testing.T)) { t.Run(name, fn) }
+
+	execSeq := func(e *Engine, text []rune, cur int, reg *Register, seq string) ([]rune, int, Result) {
+		var last Result
+		for _, k := range seq {
+			last = e.Process(text, cur, Key(k))
+			switch last.Kind {
+			case ResultNavigate:
+				cur = last.Cursor
+			case ResultInsert:
+				cur = last.Cursor
+			case ResultExecute:
+				var ar ApplyResult
+				if last.Op == OpPasteAfter || last.Op == OpPasteBefore {
+					ar = ApplyPaste(last, text, cur, *reg)
+				} else {
+					ar = Apply(last, text, cur)
+				}
+				if ar.Yanked.Text != "" && !last.KeepRegister && reg != nil {
+					*reg = ar.Yanked
+				}
+				text = ar.Text
+				cur = ar.Cursor
+			}
+		}
+		return text, cur, last
+	}
+
+	run("dw and dot", func(t *testing.T) {
+		var e Engine
+		var reg Register
+		text, cur, _ := execSeq(&e, []rune("one two three"), 0, &reg, "dw.")
+		if string(text) != "three" || cur != 0 {
+			t.Errorf("got (%q, %d), want (\"three\", 0)", string(text), cur)
+		}
+	})
+
+	run("dd and yank/nav do not clobber", func(t *testing.T) {
+		var e Engine
+		var reg Register
+		text, cur, _ := execSeq(&e, []rune("a\nb\nc\nd"), 0, &reg, "ddyy.")
+		if string(text) != "c\nd" || cur != 0 {
+			t.Errorf("got (%q, %d), want (\"c\\nd\", 0)", string(text), cur)
+		}
+		// u also must not clobber lastChange.
+		r := e.Process(text, cur, 'u')
+		if r.Kind != ResultUndo {
+			t.Fatalf("expected ResultUndo")
+		}
+		text, _, _ = execSeq(&e, text, cur, &reg, ".")
+		if string(text) != "d" {
+			t.Errorf("after u then dot: got %q, want \"d\"", string(text))
+		}
+	})
+
+	run("count override 2.", func(t *testing.T) {
+		var e Engine
+		var reg Register
+		text, cur, _ := execSeq(&e, []rune("abcdef"), 0, &reg, "x2.")
+		if string(text) != "def" || cur != 0 {
+			t.Errorf("got (%q, %d), want (\"def\", 0)", string(text), cur)
+		}
+	})
+
+	run("rx, J, >>, ~, p", func(t *testing.T) {
+		var e Engine
+		var reg Register
+		text, _, _ := execSeq(&e, []rune("abc"), 0, &reg, "rxl.")
+		if string(text) != "xxc" {
+			t.Errorf("rx.: got %q, want \"xxc\"", string(text))
+		}
+		text, _, _ = execSeq(&e, []rune("a\nb\nc"), 0, &reg, "J.")
+		if string(text) != "a b c" {
+			t.Errorf("J.: got %q, want \"a b c\"", string(text))
+		}
+		text, _, _ = execSeq(&e, []rune("a\nb"), 0, &reg, ">>j.")
+		if string(text) != "  a\n  b" {
+			t.Errorf(">>.: got %q, want \"  a\\n  b\"", string(text))
+		}
+		text, _, _ = execSeq(&e, []rune("abc"), 0, &reg, "~.")
+		if string(text) != "ABc" {
+			t.Errorf("~.: got %q, want \"ABc\"", string(text))
+		}
+		reg = Register{Text: "!", Type: Charwise}
+		text, _, _ = execSeq(&e, []rune("ab"), 0, &reg, "p.")
+		if string(text) != "a!!b" {
+			t.Errorf("p.: got %q, want \"a!!b\"", string(text))
+		}
+	})
+
+	run("ciw with insert text and empty insert text", func(t *testing.T) {
+		var e Engine
+		var reg Register
+		text, cur, r := execSeq(&e, []rune("foo bar baz"), 0, &reg, "ciw")
+		if !r.Insert {
+			t.Fatal("ciw should enter insert")
+		}
+		text = append([]rune("hi"), text...)
+		cur = 1
+		e.FinishInsert("hi")
+		text, cur, r = execSeq(&e, text, cur, &reg, "w.")
+		if r.Insert {
+			t.Error("dot replay of ciw must not stay in insert mode")
+		}
+		if string(text) != "hi hi baz" {
+			t.Errorf("ciw.: got %q (cur=%d), want \"hi hi baz\"", string(text), cur)
+		}
+
+		// Empty insert text: ciw<Esc> then . must delete word and stay in normal mode.
+		var e2 Engine
+		text, cur, _ = execSeq(&e2, []rune("one two"), 0, &reg, "ciw")
+		e2.FinishInsert("")
+		text, cur, r = execSeq(&e2, text, cur, &reg, "w.")
+		if r.Insert {
+			t.Error("dot replay of empty ciw must set Insert=false")
+		}
+		if string(text) != " " {
+			t.Errorf("empty ciw.: got %q, want \" \"", string(text))
+		}
+	})
+
+	run("A and o with FinishInsert", func(t *testing.T) {
+		var e Engine
+		var reg Register
+		text, cur, r := execSeq(&e, []rune("a\nb"), 0, &reg, "A")
+		if r.Kind != ResultInsert || cur != 1 {
+			t.Fatalf("A: got %+v cur=%d", r, cur)
+		}
+		text = []rune("a;\nb")
+		e.FinishInsert(";")
+		text, _, r = execSeq(&e, text, 1, &reg, "j.")
+		if r.Insert || string(text) != "a;\nb;" {
+			t.Errorf("A.: got %q insert=%v, want \"a;\\nb;\"", string(text), r.Insert)
+		}
+
+		var e2 Engine
+		text, cur, r = execSeq(&e2, []rune("a\nb"), 0, &reg, "o")
+		if !r.Insert {
+			t.Fatal("o should enter insert")
+		}
+		text = []rune("a\nhi\nb")
+		e2.FinishInsert("hi")
+		text, _, r = execSeq(&e2, text, 2, &reg, "j.")
+		if r.Insert || string(text) != "a\nhi\nb\nhi" {
+			t.Errorf("o.: got %q insert=%v, want \"a\\nhi\\nb\\nhi\"", string(text), r.Insert)
+		}
+	})
+
+	run("visual v2ld and Vjd", func(t *testing.T) {
+		var e Engine
+		var reg Register
+		text, cur, _ := execSeq(&e, []rune("abcdef"), 0, &reg, "v2ld.")
+		if string(text) != "" || cur != 0 {
+			t.Errorf("v2ld.: got (%q, %d), want (\"\", 0)", string(text), cur)
+		}
+		text, cur, _ = execSeq(&e, []rune("1\n2\n3\n4"), 0, &reg, "Vjd.")
+		if string(text) != "" || cur != 0 {
+			t.Errorf("Vjd.: got (%q, %d), want (\"\", 0)", string(text), cur)
+		}
+	})
+}

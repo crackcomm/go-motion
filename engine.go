@@ -1,6 +1,10 @@
 package motion
 
-import "math"
+import (
+	"math"
+	"slices"
+	"strconv"
+)
 
 // record appends a key to the pending status buffer.
 func (e *Engine) record(r rune) {
@@ -116,8 +120,37 @@ type Engine struct {
 	lastAnchor int
 	lastCursor int
 
+	// Dot repeat state.
+	cmdKeys    []Key
+	replaying  bool
+	lastChange recordedChange
+
 	// Pending key buffer for Status() display.
 	pending []rune
+}
+
+type recordedChange struct {
+	valid         bool
+	isVisual      bool
+	visual        VisualMode
+	lineDelta     int
+	colDelta      int
+	opKey         Key
+	extraKey      Key
+	origCount     int
+	keys          []Key
+	isInsertEntry bool
+	expectsInsert bool
+	insertText    string
+}
+
+// FinishInsert records the text typed during the insert session started by
+// the most recent change (i, a, I, A, o, O, c, s, S, visual c) for dot repeat.
+func (e *Engine) FinishInsert(inserted string) {
+	if e.lastChange.valid && e.lastChange.expectsInsert {
+		e.lastChange.insertText = inserted
+		e.lastChange.expectsInsert = false
+	}
 }
 
 // Visual returns the current visual mode (VisualNone, VisualChar, or VisualLine).
@@ -208,6 +241,7 @@ func (e *Engine) Reset() {
 	e.opCount = 0
 	e.kind = TextObjInner
 	e.pending = e.pending[:0]
+	e.cmdKeys = e.cmdKeys[:0]
 }
 
 // Process handles a single keypress and returns the result.
@@ -238,6 +272,11 @@ func (e *Engine) Process(text []rune, cursor int, key Key) Result {
 		return e.cancel()
 	}
 
+	if !e.replaying && e.visual == VisualNone && !(e.state == stIdle && key == '.') {
+		e.cmdKeys = append(e.cmdKeys, key)
+	}
+	recordedKeys := slices.Clone(e.cmdKeys)
+
 	// Count digits are parsed only in stIdle and stOp (never in stChar,
 	// stTextObj, or stG so f0-f9 and d20/2d0 work properly).
 	if r >= '0' && r <= '9' {
@@ -259,27 +298,45 @@ func (e *Engine) Process(text []rune, cursor int, key Key) Result {
 
 	cnt := e.effectiveCount()
 
+	var res Result
 	switch e.state {
 	case stIdle:
-		return e.handleIdle(text, cursor, r, cnt)
+		res = e.handleIdle(text, cursor, r, cnt)
 
 	case stOp:
-		return e.handleOp(text, cursor, r, cnt)
+		res = e.handleOp(text, cursor, r, cnt)
 
 	case stG:
-		return e.handleG(text, cursor, r, cnt)
+		res = e.handleG(text, cursor, r, cnt)
 
 	case stTextObj:
-		return e.handleTextObj(text, cursor, r)
+		res = e.handleTextObj(text, cursor, r)
 
 	case stChar:
-		return e.handleChar(text, cursor, r, cnt)
+		res = e.handleChar(text, cursor, r, cnt)
 
 	case stReplace:
-		return e.handleReplace(text, cursor, r, cnt)
+		res = e.handleReplace(text, cursor, r, cnt)
 	}
 
-	return Result{Kind: ResultNone}
+	if !e.replaying && len(recordedKeys) > 0 && !res.Visual {
+		if res.Kind == ResultInsert {
+			e.lastChange = recordedChange{
+				valid:         true,
+				keys:          recordedKeys,
+				isInsertEntry: true,
+				expectsInsert: true,
+			}
+		} else if res.Kind == ResultExecute && res.Op != OpYank && res.Op != OpNone && res.Op != OpInsertText {
+			e.lastChange = recordedChange{
+				valid:         true,
+				keys:          recordedKeys,
+				expectsInsert: res.Insert,
+			}
+		}
+	}
+
+	return res
 }
 
 // cancel clears state and returns a Cancel result.
@@ -500,6 +557,11 @@ func (e *Engine) handleIdle(text []rune, cursor int, r rune, cnt int) Result {
 		e.op = OpDedent
 		return Result{Kind: ResultNone}
 
+	case '.':
+		overrideCnt := e.count
+		e.Reset()
+		e.ClearDesiredCol()
+		return e.replayLastChange(text, cursor, overrideCnt)
 	case 'u':
 		e.Reset()
 		e.ClearDesiredCol()
@@ -1038,27 +1100,27 @@ func (e *Engine) handleVisual(text []rune, cursor int, r rune, cnt int) Result {
 
 	// Visual operators.
 	case 'd', 'x':
-		return e.execVisual(cursor, OpDelete, e.selectionOrEmpty(text, cursor), false, 0)
+		return e.execVisual(text, cursor, r, 0, OpDelete, e.selectionOrEmpty(text, cursor), false, 0)
 	case 'c', 's':
-		return e.execVisual(cursor, OpChange, e.selectionOrEmpty(text, cursor), true, 0)
+		return e.execVisual(text, cursor, r, 0, OpChange, e.selectionOrEmpty(text, cursor), true, 0)
 	case 'y':
-		return e.execVisual(cursor, OpYank, e.selectionOrEmpty(text, cursor), false, 0)
+		return e.execVisual(text, cursor, r, 0, OpYank, e.selectionOrEmpty(text, cursor), false, 0)
 	case 'D', 'X':
-		return e.execVisual(cursor, OpDelete, visualLineRange(text, e.selectionOrEmpty(text, cursor)), false, 0)
+		return e.execVisual(text, cursor, r, 0, OpDelete, visualLineRange(text, e.selectionOrEmpty(text, cursor)), false, 0)
 	case 'C', 'S':
-		return e.execVisual(cursor, OpChange, visualLineRange(text, e.selectionOrEmpty(text, cursor)), true, 0)
+		return e.execVisual(text, cursor, r, 0, OpChange, visualLineRange(text, e.selectionOrEmpty(text, cursor)), true, 0)
 	case 'Y':
-		return e.execVisual(cursor, OpYank, visualLineRange(text, e.selectionOrEmpty(text, cursor)), false, 0)
+		return e.execVisual(text, cursor, r, 0, OpYank, visualLineRange(text, e.selectionOrEmpty(text, cursor)), false, 0)
 	case '~':
-		return e.execVisual(cursor, OpToggleCase, e.selectionOrEmpty(text, cursor), false, 0)
+		return e.execVisual(text, cursor, r, 0, OpToggleCase, e.selectionOrEmpty(text, cursor), false, 0)
 	case 'u':
-		return e.execVisual(cursor, OpLowerCase, e.selectionOrEmpty(text, cursor), false, 0)
+		return e.execVisual(text, cursor, r, 0, OpLowerCase, e.selectionOrEmpty(text, cursor), false, 0)
 	case 'U':
-		return e.execVisual(cursor, OpUpperCase, e.selectionOrEmpty(text, cursor), false, 0)
+		return e.execVisual(text, cursor, r, 0, OpUpperCase, e.selectionOrEmpty(text, cursor), false, 0)
 	case '>':
-		return e.execVisual(cursor, OpIndent, visualLineRange(text, e.selectionOrEmpty(text, cursor)), false, cnt)
+		return e.execVisual(text, cursor, r, 0, OpIndent, visualLineRange(text, e.selectionOrEmpty(text, cursor)), false, cnt)
 	case '<':
-		return e.execVisual(cursor, OpDedent, visualLineRange(text, e.selectionOrEmpty(text, cursor)), false, cnt)
+		return e.execVisual(text, cursor, r, 0, OpDedent, visualLineRange(text, e.selectionOrEmpty(text, cursor)), false, cnt)
 	case 'J':
 		lr := visualLineRange(text, e.selectionOrEmpty(text, cursor))
 		if LineStart(text, lr.Start) == LineStart(text, lr.End) {
@@ -1071,19 +1133,14 @@ func (e *Engine) handleVisual(text []rune, cursor int, r rune, cnt int) Result {
 			}
 			_, lr.End = lineBounds(text, nextLine)
 		}
-		return e.execVisual(cursor, OpJoin, lr, false, 0)
+		return e.execVisual(text, cursor, r, 0, OpJoin, lr, false, 0)
 	case 'p':
 		rng := e.selectionOrEmpty(text, cursor)
-		e.saveAndExitVisual(cursor)
-		e.Reset()
-		e.ClearDesiredCol()
-		return Result{Kind: ResultExecute, Op: OpPasteAfter, Range: rng, Cursor: rng.Start, Count: cnt, Visual: true, KeepRegister: false}
+		return e.execVisual(text, cursor, r, 0, OpPasteAfter, rng, false, cnt)
 	case 'P':
 		rng := e.selectionOrEmpty(text, cursor)
-		e.saveAndExitVisual(cursor)
-		e.Reset()
-		e.ClearDesiredCol()
-		return Result{Kind: ResultExecute, Op: OpPasteBefore, Range: rng, Cursor: rng.Start, Count: cnt, Visual: true, KeepRegister: true}
+		res := e.execVisual(text, cursor, r, 0, OpPasteBefore, rng, false, cnt)
+		return res
 	case 'r':
 		e.record('r')
 		e.state = stReplace
@@ -1117,27 +1174,49 @@ func visualLineRange(text []rune, rng Range) Range {
 	return Range{Start: ls, End: le, Linewise: true}
 }
 
-func (e *Engine) execVisual(cursor int, op Op, rng Range, insert bool, count int) Result {
+func (e *Engine) execVisual(text []rune, cursor int, opKey rune, extraKey rune, op Op, rng Range, insert bool, count int) Result {
+	if !e.replaying && op != OpYank && op != OpNone {
+		a := ClampNormal(text, e.anchor)
+		c := ClampNormal(text, cursor)
+		lo, hi := min(a, c), max(a, c)
+		loLine, loCol := posLineCol(text, lo)
+		hiLine, hiCol := posLineCol(text, hi)
+		colDelta := hiCol
+		if hiLine == loLine {
+			colDelta = hiCol - loCol
+		}
+		e.lastChange = recordedChange{
+			valid:         true,
+			isVisual:      true,
+			visual:        e.visual,
+			lineDelta:     hiLine - loLine,
+			colDelta:      colDelta,
+			opKey:         Key(opKey),
+			extraKey:      Key(extraKey),
+			origCount:     count,
+			expectsInsert: insert,
+		}
+	}
 	e.saveAndExitVisual(cursor)
 	e.Reset()
 	e.ClearDesiredCol()
 	return Result{
-		Kind:   ResultExecute,
-		Op:     op,
-		Range:  rng,
-		Cursor: rng.Start,
-		Insert: insert,
-		Count:  count,
-		Visual: true,
+		Kind:         ResultExecute,
+		Op:           op,
+		Range:        rng,
+		Cursor:       rng.Start,
+		Insert:       insert,
+		Count:        count,
+		Char:         extraKey,
+		Visual:       true,
+		KeepRegister: op == OpPasteBefore,
 	}
 }
 
 func (e *Engine) handleReplace(text []rune, cursor int, r rune, cnt int) Result {
 	if e.visual != VisualNone {
 		rng := e.selectionOrEmpty(text, cursor)
-		res := e.execVisual(cursor, OpReplace, rng, false, 0)
-		res.Char = r
-		return res
+		return e.execVisual(text, cursor, 'r', r, OpReplace, rng, false, 0)
 	}
 	e.Reset()
 	e.ClearDesiredCol()
@@ -1152,6 +1231,115 @@ func (e *Engine) handleReplace(text []rune, cursor int, r rune, cnt int) Result 
 		Char:   r,
 		Cursor: cursor + cnt - 1,
 	}
+}
+
+func posLineCol(text []rune, pos int) (line, col int) {
+	p := max(0, min(pos, len(text)))
+	for i := range p {
+		if text[i] == '\n' {
+			line++
+			col = 0
+		} else {
+			col++
+		}
+	}
+	return line, col
+}
+
+func (e *Engine) replayLastChange(text []rune, cursor int, overrideCnt int) Result {
+	if !e.lastChange.valid {
+		return Result{Kind: ResultNone}
+	}
+	e.replaying = true
+	defer func() { e.replaying = false }()
+
+	lc := e.lastChange
+	if lc.isVisual {
+		cur := ClampNormal(text, cursor)
+		_, srcCol := posLineCol(text, cur)
+		var endPos int
+		if lc.visual == VisualLine {
+			delta := lc.lineDelta
+			if overrideCnt > 0 {
+				delta = overrideCnt - 1
+			}
+			endPos = moveLineStart(text, cur, delta)
+		} else {
+			targetLineStart := moveLineStart(text, cur, lc.lineDelta)
+			_, targetLineEnd := lineBounds(text, targetLineStart)
+			targetCol := lc.colDelta
+			if lc.lineDelta == 0 {
+				targetCol = srcCol + lc.colDelta
+			}
+			endPos = ClampNormal(text, min(targetLineStart+targetCol, max(targetLineStart, targetLineEnd-1)))
+		}
+
+		e.visual = lc.visual
+		e.anchor = cur
+		cnt := lc.origCount
+		if overrideCnt > 0 {
+			cnt = overrideCnt
+		}
+		if cnt <= 0 {
+			cnt = 1
+		}
+		var res Result
+		if lc.opKey == 'r' {
+			res = e.handleReplace(text, endPos, rune(lc.extraKey), cnt)
+		} else {
+			res = e.handleVisual(text, endPos, rune(lc.opKey), cnt)
+		}
+		if res.Kind == ResultExecute && res.Op == OpChange {
+			res.InsertText = lc.insertText
+			res.Insert = false
+		}
+		return res
+	}
+
+	if lc.isInsertEntry {
+		var res Result
+		for _, k := range lc.keys {
+			res = e.Process(text, cursor, k)
+		}
+		if res.Kind != ResultInsert {
+			return Result{Kind: ResultNone}
+		}
+		return Result{
+			Kind:       ResultExecute,
+			Op:         OpInsertText,
+			Range:      Range{Start: res.Cursor, End: res.Cursor},
+			Cursor:     res.Cursor,
+			InsertText: lc.insertText,
+			Insert:     false,
+		}
+	}
+
+	keys := lc.keys
+	if overrideCnt > 0 {
+		start := 0
+		if len(keys) > 0 && keys[0] >= '1' && keys[0] <= '9' {
+			for start < len(keys) && keys[start] >= '0' && keys[start] <= '9' {
+				start++
+			}
+		}
+		cntStr := strconv.Itoa(overrideCnt)
+		replaced := make([]Key, 0, len(cntStr)+len(keys)-start)
+		for _, d := range cntStr {
+			replaced = append(replaced, Key(d))
+		}
+		replaced = append(replaced, keys[start:]...)
+		keys = replaced
+	}
+
+	var res Result
+	for _, k := range keys {
+		res = e.Process(text, cursor, k)
+	}
+	if res.Kind == ResultExecute && res.Insert {
+		res.InsertText = lc.insertText
+		res.Insert = false
+	}
+	return res
 }
 
 func (e *Engine) moveToLineSticky(text []rune, cursor int, line int) int {
