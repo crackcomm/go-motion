@@ -209,14 +209,59 @@ func TestNextWordEnd_punct(t *testing.T) {
 func TestNextWordEnd_emptyLines(t *testing.T) {
 	text := []rune("a\n\n\nb")
 	cases := []struct{ pos, want int }{
-		{0, 2}, // e from 'a' -> empty line (pos 2)
-		{2, 3}, // e from empty line -> next empty line (pos 3)
-		{3, 4}, // e from empty line -> 'b' (pos 4)
+		{0, 4}, // e from 'a' skips empty lines to 'b' (neovim 0.13)
+		{2, 4}, // e from empty line skips to 'b'
+		{3, 4}, // e from empty line skips to 'b'
 	}
 	for _, c := range cases {
 		got := NextWordEnd(text, c.pos, 1)
 		if got != c.want {
 			t.Errorf("NextWordEnd(%q, pos=%d) = %d, want %d", string(text), c.pos, got, c.want)
+		}
+	}
+}
+
+func TestWordMotions_trailingNewline(t *testing.T) {
+	text := []rune("a\n")
+	if got := NextWordStart(text, 0, 1); got != 2 {
+		t.Errorf("NextWordStart(a\\n, 0) = %d, want 2", got)
+	}
+	if got := NextWordEnd(text, 0, 1); got != 2 {
+		t.Errorf("NextWordEnd(a\\n, 0) = %d, want 2", got)
+	}
+	if got := PrevWordEnd(text, 2, 1); got != 0 {
+		t.Errorf("PrevWordEnd(a\\n, 2) = %d, want 0", got)
+	}
+	if got := MoveParagraphForward(text, 0, 1); got != 2 {
+		t.Errorf("MoveParagraphForward(a\\n, 0) = %d, want 2", got)
+	}
+	if got := MoveParagraphBackward(text, 2, 1); got != 0 {
+		t.Errorf("MoveParagraphBackward(a\\n, 2) = %d, want 0", got)
+	}
+	if isParagraphStart([]rune("\na"), 1) {
+		t.Errorf("isParagraphStart(\\na, 1) = true, want false")
+	}
+}
+
+func TestClampNormal(t *testing.T) {
+	cases := []struct {
+		text string
+		pos  int
+		want int
+	}{
+		{"", 0, 0},
+		{"", 5, 0},
+		{"abc", -1, 0},
+		{"abc", 2, 2},
+		{"abc", 3, 2},
+		{"abc\n", 3, 2},
+		{"abc\n", 4, 4},
+		{"abc\n", 9, 4},
+		{"a\n\nb", 2, 2},
+	}
+	for _, c := range cases {
+		if got := ClampNormal([]rune(c.text), c.pos); got != c.want {
+			t.Errorf("ClampNormal(%q, %d) = %d, want %d", c.text, c.pos, got, c.want)
 		}
 	}
 }
@@ -358,9 +403,14 @@ func TestFirstNonBlank(t *testing.T) {
 
 func TestFirstNonBlank_emptyLine(t *testing.T) {
 	text := []rune("hello\n   \nworld")
-	got := FirstNonBlank(text, 6) // pos 6 is space on the whitespace-only line
-	if got != 6 {                 // no non-blank -> line start
-		t.Errorf("FirstNonBlank from whitespace line = %d, want 6", got)
+	if got := FirstNonBlank(text, 6); got != 8 { // neovim BL_FIX: last char on whitespace-only line
+		t.Errorf("FirstNonBlank from whitespace line = %d, want 8", got)
+	}
+	if got := FirstNonBlank([]rune("   "), 0); got != 2 {
+		t.Errorf("FirstNonBlank single whitespace line = %d, want 2", got)
+	}
+	if got := FirstNonBlank([]rune("a\n\nb"), 2); got != 2 {
+		t.Errorf("FirstNonBlank on empty line = %d, want 2", got)
 	}
 }
 
@@ -440,6 +490,16 @@ func TestFindNext_staysOnLine(t *testing.T) {
 	if got := FindNext(text, 0, 'w'); got != -1 {
 		t.Errorf("f across line: got %d, want -1", got)
 	}
+	empty := []rune("a\n\nw")
+	if got := FindNext(empty, 2, 'w'); got != -1 {
+		t.Errorf("f from empty line: got %d, want -1", got)
+	}
+	if got := TillNext(empty, 2, 'w'); got != -1 {
+		t.Errorf("t from empty line: got %d, want -1", got)
+	}
+	if got := FindPrev(empty, 2, 'a'); got != -1 {
+		t.Errorf("F from empty line: got %d, want -1", got)
+	}
 }
 
 // --- Bracket matching ---
@@ -481,6 +541,12 @@ func TestMatchBracket_noMatch(t *testing.T) {
 	}
 	if got := MatchBracket([]rune("("), 0); got != -1 {
 		t.Errorf("unmatched: got %d, want -1", got)
+	}
+	if got := MatchBracket([]rune("hello\n(world)"), 0); got != -1 {
+		t.Errorf("bracket on next line: got %d, want -1", got)
+	}
+	if got := MatchBracket([]rune("(hello)"), -2); got != 6 {
+		t.Errorf("negative pos: got %d, want 6", got)
 	}
 }
 

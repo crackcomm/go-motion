@@ -57,12 +57,21 @@ func MoveToLine(text []rune, count int) int {
 	return 0
 }
 
-// MoveToEndOfBuffer implements G without a count — go to the end of the
-// last line.
+// MoveToEndOfBuffer implements G without a count — go to the start of the
+// last line (matching neovim's default nostartofline behavior when combined
+// with sticky column preservation in the engine).
 func MoveToEndOfBuffer(text []rune) int {
 	n := len(text)
 	if n == 0 {
 		return 0
 	}
-	return n - 1
+	if text[n-1] == '\n' {
+		return n
+	}
+	for i := n - 1; i >= 0; i-- {
+		if text[i] == '\n' {
+			return i + 1
+		}
+	}
+	return 0
 }

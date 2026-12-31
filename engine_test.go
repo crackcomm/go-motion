@@ -30,8 +30,14 @@ func TestMoveToLine(t *testing.T) {
 }
 
 func TestMoveToEndOfBuffer(t *testing.T) {
-	if got := MoveToEndOfBuffer([]rune("hello")); got != 4 {
-		t.Errorf("MoveToEndOfBuffer = %d, want 4", got)
+	if got := MoveToEndOfBuffer([]rune("hello")); got != 0 {
+		t.Errorf("MoveToEndOfBuffer single line = %d, want 0", got)
+	}
+	if got := MoveToEndOfBuffer([]rune("hello\nworld")); got != 6 {
+		t.Errorf("MoveToEndOfBuffer multi line = %d, want 6", got)
+	}
+	if got := MoveToEndOfBuffer([]rune("hello\n")); got != 6 {
+		t.Errorf("MoveToEndOfBuffer trailing newline = %d, want 6", got)
 	}
 	if got := MoveToEndOfBuffer([]rune("")); got != 0 {
 		t.Errorf("MoveToEndOfBuffer empty = %d, want 0", got)
@@ -60,7 +66,7 @@ func TestMoveParagraphForward(t *testing.T) {
 		{0, 1, 4},   // } from "a": empty line before '1'
 		{2, 1, 4},   // } from "c": empty line before '1'
 		{5, 1, 17},  // } from "1": empty line before 'd'
-		{18, 1, 21}, // } from "d": past end of text
+		{18, 1, 20}, // } from "d": end of text (clamped to last char)
 		{0, 2, 17},  // }} from "a": empty line before 'd'
 		{3, 1, 4},   // } from first \n of blank line: stops at empty line
 	}
@@ -853,10 +859,10 @@ func TestEngineCharSearchTill(t *testing.T) {
 func TestEngineG(t *testing.T) {
 	var e Engine
 	text := []rune("line1\nline2\nline3")
-	// G from any position: go to end of last line
+	// G from any position: go to start of last line (col preserved in engine commit)
 	r := e.Process(text, 0, Key('G'))
-	if r.Kind != ResultNavigate || r.Cursor != 16 {
-		t.Errorf("G: got Cursor=%d, want 16", r.Cursor)
+	if r.Kind != ResultNavigate || r.Cursor != 12 {
+		t.Errorf("G: got Cursor=%d, want 12", r.Cursor)
 	}
 	// 2G: go to line 2
 	e.Reset()
@@ -1915,11 +1921,11 @@ func TestEngineCC(t *testing.T) {
 
 func TestEngineC(t *testing.T) {
 	cases := []struct {
-		desc   string
-		text   []rune
-		pos    int
-		count  int
-		want   Result
+		desc  string
+		text  []rune
+		pos   int
+		count int
+		want  Result
 	}{
 		{
 			desc:  "C from middle of line",
@@ -1953,11 +1959,11 @@ func TestEngineC(t *testing.T) {
 
 func TestEngineY(t *testing.T) {
 	cases := []struct {
-		desc   string
-		text   []rune
-		pos    int
-		count  int
-		want   Result
+		desc  string
+		text  []rune
+		pos   int
+		count int
+		want  Result
 	}{
 		{
 			desc:  "Y from middle of line",

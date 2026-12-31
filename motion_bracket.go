@@ -63,13 +63,14 @@ func MatchBracketWith(text []rune, pos int, pairs []BracketPair) int {
 		return -1
 	}
 
-	// Step 1: find a bracket at or after cursor.
-	start := pos
+	// Step 1: find a bracket at or after cursor on the current line.
+	start := max(0, pos)
 	if start >= n {
-		start = n - 1
+		return -1
 	}
+	_, lineEnd := lineBounds(text, start)
 
-	for start < n {
+	for start < lineEnd {
 		for _, p := range pairs {
 			if text[start] == p.Open {
 				return findMatchForward(text, start, p.Open, p.Close)

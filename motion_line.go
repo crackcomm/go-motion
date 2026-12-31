@@ -11,206 +11,131 @@ package motion
 // nv_g_underscore_cmd() in normal.c:5309
 //
 
-// LineStart returns the start (column 0) of the line containing pos.
-// Implements neovim's "0" motion (beginline(0) in edit.c:2389).
-//
-// In neovim, beginline(0) simply sets col = 0. With the 'sol' option
-// (startofline), it also moves to the first non-blank when not in
-// combination with vertical motion — this is handled at the operator
-// level, not the motion level, so we don't implement it here.
-//
-// When cursor is on a \n character, we treat it as being at the START
-// of the next line (the line after the \n). This matches the visual
-// display: \n in the text creates a line break, and the cursor on the
-// \n is positioned at the break between visual lines.
-//
-// Edge cases:
-//   - Empty text: returns 0
-//   - Cursor past end: returns start of last line
-//   - Consecutive \n (empty line): the \n ADJACENT to the empty line
-//     is treated as its start; skip forward to the content after it.
-func LineStart(text []rune, pos int) int {
+// lineBounds returns the [start, end) byte-free rune bounds of the line
+// containing pos, where end is the index of the terminating '\n' or len(text).
+// For a trailing empty line (pos == len(text) && text[len(text)-1] == '\n'),
+// both start and end equal len(text). For an empty buffer, returns (0, 0).
+func lineBounds(text []rune, pos int) (start, end int) {
+	n := len(text)
+	if n == 0 {
+		return 0, 0
+	}
+	pos = max(0, min(pos, n))
+	if pos == n {
+		if text[n-1] == '\n' {
+			return n, n
+		}
+		pos = n - 1
+	}
+
+	start = pos
+	for start > 0 && text[start-1] != '\n' {
+		start--
+	}
+
+	end = start
+	for end < n && text[end] != '\n' {
+		end++
+	}
+	return start, end
+}
+
+// ClampNormal clamps pos to a valid normal-mode cursor position in text.
+// A position at len(text) is valid only when text ends with '\n' (representing
+// the trailing empty line). A position on the terminating '\n' of a non-empty
+// line is pulled back to the last character of that line.
+func ClampNormal(text []rune, pos int) int {
 	n := len(text)
 	if n == 0 {
 		return 0
 	}
+	pos = max(0, pos)
 	if pos >= n {
-		if pos == n && text[n-1] == '\n' {
+		if text[n-1] == '\n' {
 			return n
 		}
-		pos = n - 1
+		return n - 1
 	}
-	if pos < 0 {
-		pos = 0
-	}
-
-	// Walk backward until we hit the start of text or a newline.
-	for pos > 0 && text[pos-1] != '\n' {
-		pos--
+	if text[pos] == '\n' && pos > 0 && text[pos-1] != '\n' {
+		return pos - 1
 	}
 	return pos
 }
 
-// LineEnd returns the position of the last character (or NUL past end)
-// on the line containing pos.
+func isHorizSpace(r rune) bool {
+	return r == ' ' || r == '\t'
+}
+
+// lineIndent returns the leading spaces and tabs of the line starting at lineStart.
+func lineIndent(text []rune, lineStart int) []rune {
+	n := len(text)
+	i := max(0, lineStart)
+	start := i
+	for i < n && text[i] != '\n' && isHorizSpace(text[i]) {
+		i++
+	}
+	return text[start:i]
+}
+
+// LineStart returns the start (column 0) of the line containing pos.
+// Implements neovim's "0" motion (beginline(0) in edit.c:2389).
+func LineStart(text []rune, pos int) int {
+	start, _ := lineBounds(text, pos)
+	return start
+}
+
+// LineEnd returns the position of the last character on the line containing pos.
+// On an empty line, returns the line start (the '\n' or len(text) for a trailing
+// empty line).
 //
 // Implements neovim's "$" motion (nv_dollar() in normal.c:3933).
-// In neovim, $ is an INCLUSIVE motion (the character at the target is
-// included in operator ranges). $ sets w_curswant = MAXCOL so that
-// subsequent up/down movements don't snap to end-of-line.
-//
-// Edge cases:
-//   - Empty line: returns pos (the \n position)
-//   - Cursor past end: returns end of text
 func LineEnd(text []rune, pos int) int {
-	if pos < 0 {
-		pos = 0
+	start, end := lineBounds(text, pos)
+	if start == end {
+		return start
 	}
-
-	n := len(text)
-	if n == 0 {
-		return 0
-	}
-
-	// Walk forward until we hit end of text or a newline.
-	for pos < n && text[pos] != '\n' {
-		pos++
-	}
-
-	if pos >= n {
-		if pos == n && n > 0 && text[n-1] == '\n' {
-			return n
-		}
-		return n - 1 // last line, end of text
-	}
-
-	// text[pos] == '\n' at this point.
-	// Check if this \n represents an empty line: the line is empty when
-	// the character before it is also a \n (consecutive \n = "\n\n"), or
-	// when this \n is at position 0.
-	//
-	// Empty line: there are 0 characters on this line. Both 0 and $ stay
-	// on the \n itself (it's both the start and end).
-	if pos == 0 || (pos > 0 && text[pos-1] == '\n') {
-		return pos
-	}
-
-	// Non-empty line: \n is the terminator after the last character.
-	return pos - 1
+	return end - 1
 }
 
 // FirstNonBlank returns the first non-whitespace character on the line
-// containing pos. Implements neovim's "^" motion.
+// containing pos. Implements neovim's "^" motion (beginline(BL_WHITE | BL_FIX)).
 //
-// In neovim, beginline(BL_WHITE | BL_FIX) (edit.c:2389):
-//   - BL_WHITE: skip past leading whitespace
-//   - BL_FIX: don't stop on a trailing NUL in an empty line
-//
-// The difference from "0" is that "0" goes to column 0, while "^" goes
-// to the first non-blank character.
-//
-// Edge cases:
-//   - Empty line: returns line start (same as 0)
-//   - Line with only whitespace: returns line start (first non-blank
-//     doesn't exist, so we stay at start)
-//   - Trailing whitespace: not affected (we only skip leading whitespace)
+// On an empty line, returns the line start. On a whitespace-only line, returns
+// the last character on that line (matching neovim's BL_FIX behavior).
 func FirstNonBlank(text []rune, pos int) int {
-	start := LineStart(text, pos)
-	end := lineEndExclusive(text, pos)
+	start, end := lineBounds(text, pos)
+	if start == end {
+		return start
+	}
 	i := start
-
-	for i < end && Classify(text[i]) == Space {
+	for i < end && isHorizSpace(text[i]) {
 		i++
 	}
-
-	// If we found a non-blank, return its position.
-	// Otherwise return line start (same behavior as neovim).
-	if i < end || end == npos(text) {
-		return i
+	if i == end {
+		return end - 1
 	}
-	return start
+	return i
 }
 
 // LastNonBlank returns the last non-whitespace character on the line
 // containing pos. Implements neovim's "g_" motion.
 //
-// In neovim, nv_g_underscore_cmd() (normal.c:5309) works like $ but
-// then walks LEFT from end-of-line past whitespace to the last
-// non-blank character. Like $, g_ is an INCLUSIVE motion.
-//
-// Unlike LineEnd (which deliberately operates on the previous line when
-// cursor is on \n), LastNonBlank is consistent with LineStart and
-// operates on the NEXT line when cursor is on \n. This means g_ and 0
-// agree on which line starts after \n, while $ still goes to the end
-// of the line before \n.
-//
-// Algorithm:
-//  1. Go to end of line
-//  2. Walk left while the character is whitespace
-//  3. Stop at the first non-whitespace (or line start)
-//
-// Edge cases:
-//   - Empty line: returns line start
-//   - Line with only whitespace: returns line start
-//   - Line with trailing whitespace: returns last non-whitespace char
+// On an empty or whitespace-only line, returns the line start.
 func LastNonBlank(text []rune, pos int) int {
-	start := LineStart(text, pos)
-
-	// Trailing empty line: line is empty.
-	if start == len(text) {
+	start, end := lineBounds(text, pos)
+	if start == end {
 		return start
 	}
-
-	// Walk forward from start to find the end of the line (inclusive).
-	// We compute this independently of LineEnd because LineEnd and
-	// LineStart disagree on which line \n belongs to.
-	end := start
-	n := len(text)
-	for end < n && text[end] != '\n' {
-		end++
+	i := end - 1
+	for i > start && isHorizSpace(text[i]) {
+		i--
 	}
-	if end >= n {
-		end = n - 1
-	} else {
-		// end is at \n; last content char is one before.
-		if end > start {
-			end--
-		}
-	}
-
-	// Walk left from the end, skipping whitespace.
-	for end > start && Classify(text[end]) == Space {
-		end--
-	}
-
-	return end
+	return i
 }
 
-// ---------------------------------------------------------------------------
-// Helper: lineEndExclusive returns the position AFTER the last character
-// on the line (i.e., the \n position or len(text)).
-// ---------------------------------------------------------------------------
-
+// lineEndExclusive returns the position AFTER the last character on the line
+// (i.e., the '\n' position or len(text)).
 func lineEndExclusive(text []rune, pos int) int {
-	if pos < 0 {
-		pos = 0
-	}
-
-	// When cursor is on \n, skip forward past consecutive \n to the
-	// start of the next content line, consistent with LineStart.
-	if pos < len(text) && text[pos] == '\n' {
-		for pos < len(text) && text[pos] == '\n' {
-			pos++
-		}
-	}
-
-	n := len(text)
-	for pos < n && text[pos] != '\n' {
-		pos++
-	}
-	return pos
-}
-
-func npos(text []rune) int {
-	return len(text)
+	_, end := lineBounds(text, pos)
+	return end
 }

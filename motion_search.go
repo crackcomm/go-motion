@@ -71,8 +71,10 @@ func findChar(text []rune, pos int, char rune, dir int, till bool) int {
 		return -1
 	}
 
-	lineStart := LineStart(text, pos)
-	lineEnd := lineEndExclusive(text, pos)
+	lineStart, lineEnd := lineBounds(text, pos)
+	if lineStart == lineEnd {
+		return -1
+	}
 
 	if dir > 0 {
 		// Forward search: start from pos+1

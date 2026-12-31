@@ -33,10 +33,10 @@ package motion
 // A paragraph start is either position 0, or the first character of a
 // content line that follows an empty line (i.e., preceded by \n\n).
 func isParagraphStart(text []rune, i int) bool {
-	if i <= 0 {
-		return i == 0
+	if i == 0 {
+		return true
 	}
-	if i >= len(text) {
+	if i < 2 || i >= len(text) {
 		return false
 	}
 	// Must be preceded by a blank line: two consecutive \n ending at i-1.
@@ -71,10 +71,8 @@ func MoveParagraphForward(text []rune, pos, count int) int {
 		// Walk forward through the paragraph to find the next empty line.
 		for pos < n {
 			if text[pos] == '\n' && (pos+1 >= n || text[pos+1] == '\n') {
-				// Land on the empty line (after the newline of the content line)
-				if pos+1 < n {
-					pos++
-				}
+				// Land on the empty line (or trailing empty line at n).
+				pos++
 				break
 			}
 			pos++
@@ -83,11 +81,7 @@ func MoveParagraphForward(text []rune, pos, count int) int {
 		count--
 	}
 
-	if pos > n {
-		pos = n
-	}
-
-	return pos
+	return ClampNormal(text, pos)
 }
 
 // MoveParagraphBackward implements { — move backward to the start of the
@@ -105,13 +99,17 @@ func MoveParagraphBackward(text []rune, pos, count int) int {
 	if n == 0 {
 		return 0
 	}
-	if pos > n {
-		pos = n
-	}
+	pos = max(0, min(pos, n))
 
 	for count > 0 {
+		// If starting on the trailing empty line (pos == n), step onto the
+		// preceding '\n' so we never index text[n].
+		if pos == n && text[n-1] == '\n' {
+			pos--
+		}
+
 		// Skip empty lines backward.
-		for pos > 0 && text[pos] == '\n' && text[pos-1] == '\n' {
+		for pos > 0 && pos < n && text[pos] == '\n' && text[pos-1] == '\n' {
 			pos--
 		}
 
@@ -126,9 +124,5 @@ func MoveParagraphBackward(text []rune, pos, count int) int {
 		count--
 	}
 
-	if pos < 0 {
-		pos = 0
-	}
-
-	return pos
+	return ClampNormal(text, pos)
 }

@@ -85,20 +85,100 @@ func wordStart(text []rune, pos, count int, cf func(rune) Class) int {
 
 // NextWordStart implements w — forward to start of next word.
 func NextWordStart(text []rune, pos, count int) int {
-	return clamp(wordStart(text, pos, count, Classify), len(text))
+	return ClampNormal(text, wordStart(text, max(0, pos), count, Classify))
 }
 
 // NextBigwordStart implements W — forward to start of next WORD.
 func NextBigwordStart(text []rune, pos, count int) int {
-	return clamp(wordStart(text, pos, count, ClassifyBigword), len(text))
+	return ClampNormal(text, wordStart(text, max(0, pos), count, ClassifyBigword))
+}
+
+// wordStartOp implements operator-pending w/W (neovim fwd_word with eol=true):
+// on the final count step it stops before '\n' so operators like dw never join lines.
+func wordStartOp(text []rune, pos, count int, cf func(rune) Class) int {
+	n := len(text)
+	if n == 0 || pos >= n {
+		return min(max(0, pos), n)
+	}
+	pos = max(0, pos)
+
+	for count > 0 {
+		if pos >= n {
+			break
+		}
+		if count == 1 {
+			_, lineEnd := lineBounds(text, pos)
+			if pos == lineEnd {
+				return pos
+			}
+			sclass := cf(text[pos])
+			if sclass != Space {
+				for pos < lineEnd && cf(text[pos]) == sclass {
+					pos++
+				}
+			}
+			for pos < lineEnd && cf(text[pos]) == Space {
+				pos++
+			}
+			return pos
+		}
+		pos = wordStart(text, pos, 1, cf)
+		count--
+	}
+	return pos
+}
+
+// changeWordEnd implements neovim's cw/cW destination:
+// starting on whitespace changes only the whitespace run on the current line
+// (exclusive); starting on a word changes to the end of that word (inclusive).
+// Returns (dest, inclusive).
+func changeWordEnd(text []rune, pos, count int, cf func(rune) Class) (int, bool) {
+	n := len(text)
+	if n == 0 || pos >= n {
+		return min(max(0, pos), n), false
+	}
+	pos = max(0, pos)
+	_, lineEnd := lineBounds(text, pos)
+	if pos == lineEnd {
+		return pos, false
+	}
+	if count == 1 && isHorizSpace(text[pos]) {
+		end := pos
+		for end < lineEnd && isHorizSpace(text[end]) {
+			end++
+		}
+		return end, false
+	}
+
+	// Non-whitespace (or count > 1): behave like e/E with stop=true so cw at
+	// the end of a word does not jump across whitespace into the next word.
+	cur := pos
+	for i := range count {
+		if cur >= n {
+			return n - 1, true
+		}
+		sclass := cf(text[cur])
+		if i == 0 && sclass != Space {
+			if cur+1 < lineEnd && cf(text[cur+1]) == sclass {
+				for cur+1 < lineEnd && cf(text[cur+1]) == sclass {
+					cur++
+				}
+				continue
+			}
+			// Already on the last char of the word (or a 1-char word).
+			continue
+		}
+		cur = wordEnd(text, cur, 1, cf)
+	}
+	return ClampNormal(text, cur), true
 }
 
 func nextWordStartOp(text []rune, pos, count int) int {
-	return wordStart(text, pos, count, Classify)
+	return wordStartOp(text, pos, count, Classify)
 }
 
 func nextBigwordStartOp(text []rune, pos, count int) int {
-	return wordStart(text, pos, count, ClassifyBigword)
+	return wordStartOp(text, pos, count, ClassifyBigword)
 }
 
 // ---------------------------------------------------------------------------
@@ -162,17 +242,17 @@ func wordBack(text []rune, pos, count int, cf func(rune) Class) int {
 		// (the stop parameter only matters for the initial position).
 	}
 
-	return clamp(pos, n)
+	return ClampNormal(text, pos)
 }
 
 // PrevWordStart implements b — backward to start of word.
 func PrevWordStart(text []rune, pos, count int) int {
-	return wordBack(text, pos, count, Classify)
+	return wordBack(text, max(0, min(pos, len(text))), count, Classify)
 }
 
 // PrevBigwordStart implements B — backward to start of WORD.
 func PrevBigwordStart(text []rune, pos, count int) int {
-	return wordBack(text, pos, count, ClassifyBigword)
+	return wordBack(text, max(0, min(pos, len(text))), count, ClassifyBigword)
 }
 
 // ---------------------------------------------------------------------------
@@ -219,53 +299,44 @@ func wordEnd(text []rune, pos, count int, cf func(rune) Class) int {
 		// Step 2: move forward at least one character.
 		pos++
 		if pos >= n {
-			pos = n - 1
 			break
 		}
 
-		if pos < n && cf(text[pos]) == sclass && sclass != Space {
+		if cf(text[pos]) == sclass && sclass != Space {
 			// Step 3: in the middle of a word — move to its end.
 			for pos+1 < n && cf(text[pos+1]) == sclass {
 				pos++
 			}
 		} else {
 			// Step 4: at end of word (or whitespace).
-			// Skip whitespace, then move to end of next word.
-			isEol := false
+			// Skip whitespace (including empty lines, matching neovim 0.13),
+			// then move to end of next word.
 			for pos < n && cf(text[pos]) == Space {
-				if isBlankLine(text, pos) {
-					isEol = true
-					break
-				}
 				pos++
 			}
 			if pos >= n {
-				pos = n - 1
 				break
 			}
-			// Move to end of this word.
-			if !isEol {
-				cc := cf(text[pos])
-				for pos+1 < n && cf(text[pos+1]) == cc {
-					pos++
-				}
+			cc := cf(text[pos])
+			for pos+1 < n && cf(text[pos+1]) == cc {
+				pos++
 			}
 		}
 
 		count--
 	}
 
-	return clamp(pos, n)
+	return ClampNormal(text, pos)
 }
 
 // NextWordEnd implements e — forward to end of word.
 func NextWordEnd(text []rune, pos, count int) int {
-	return wordEnd(text, pos, count, Classify)
+	return wordEnd(text, max(0, pos), count, Classify)
 }
 
 // NextBigwordEnd implements E — forward to end of WORD.
 func NextBigwordEnd(text []rune, pos, count int) int {
-	return wordEnd(text, pos, count, ClassifyBigword)
+	return wordEnd(text, max(0, pos), count, ClassifyBigword)
 }
 
 // ---------------------------------------------------------------------------
@@ -293,18 +364,19 @@ func wordEndBack(text []rune, pos, count int, cf func(rune) Class) int {
 		return 0
 	}
 
+	pos = max(0, min(pos, n))
 	for count > 0 {
 		if pos <= 0 {
 			break
 		}
 
-		sclass := cf(text[pos])
+		sclass := Space
+		if pos < n {
+			sclass = cf(text[pos])
+		}
 
 		// Step 2: move backward at least one character.
 		pos--
-		if pos < 0 {
-			break
-		}
 
 		// Step 3: if starting on a word character, move backward
 		// through the current word. This lands on the char before
@@ -333,7 +405,7 @@ func wordEndBack(text []rune, pos, count int, cf func(rune) Class) int {
 		count--
 	}
 
-	return clamp(pos, n)
+	return ClampNormal(text, pos)
 }
 
 // PrevWordEnd implements ge — backward to end of word.
@@ -352,17 +424,4 @@ func PrevBigwordEnd(text []rune, pos, count int) int {
 
 func isBlankLine(text []rune, pos int) bool {
 	return pos < len(text) && text[pos] == '\n' && (pos == 0 || text[pos-1] == '\n')
-}
-
-func clamp(pos, n int) int {
-	if pos < 0 {
-		return 0
-	}
-	if pos >= n {
-		if n == 0 {
-			return 0
-		}
-		return n - 1
-	}
-	return pos
 }
