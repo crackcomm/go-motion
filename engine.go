@@ -500,6 +500,14 @@ func (e *Engine) handleIdle(text []rune, cursor int, r rune, cnt int) Result {
 		e.op = OpDedent
 		return Result{Kind: ResultNone}
 
+	case 'u':
+		e.Reset()
+		e.ClearDesiredCol()
+		return Result{Kind: ResultUndo, Count: cnt}
+	case rune(KeyCtrlR):
+		e.Reset()
+		e.ClearDesiredCol()
+		return Result{Kind: ResultRedo, Count: cnt}
 	case 'p':
 		e.Reset()
 		e.ClearDesiredCol()

@@ -81,6 +81,8 @@ const (
 	ResultExecute                    // execute operator over range
 	ResultCancel                     // cancel pending operation
 	ResultInsert                     // enter insert mode at Cursor without mutating text
+	ResultUndo                       // undo last Count edits
+	ResultRedo                       // redo next Count edits
 )
 
 // VisualMode indicates whether the engine is in a visual selection mode.
@@ -116,5 +118,6 @@ type Key rune
 // Standard keys used in vim composition.
 const (
 	KeyEnter Key = 13
+	KeyCtrlR Key = 18
 	KeyEsc   Key = 27
 )
