@@ -2289,3 +2289,80 @@ func TestEngineReplaceJoinCaseIndent(t *testing.T) {
 		t.Errorf("rx on empty line: got %+v, want ResultNone", r)
 	}
 }
+
+func TestEngineVisualMode(t *testing.T) {
+	run := func(name, input string, pos int, seq string, wantText string, wantCur int, wantYanked Register, wantInsert bool) {
+		t.Run(name, func(t *testing.T) {
+			var e Engine
+			text := []rune(input)
+			cur := pos
+			var r Result
+			for _, k := range seq {
+				r = e.Process(text, cur, Key(k))
+				switch r.Kind {
+				case ResultNavigate:
+					cur = r.Cursor
+				case ResultCancel:
+					// exited visual or cancelled pending
+				case ResultExecute:
+					ar := Apply(r, text, cur)
+					text = ar.Text
+					cur = ar.Cursor
+					if ar.Yanked != wantYanked {
+						t.Errorf("yanked = %+v, want %+v", ar.Yanked, wantYanked)
+					}
+					if ar.Insert != wantInsert {
+						t.Errorf("insert = %v, want %v", ar.Insert, wantInsert)
+					}
+				}
+			}
+			if string(text) != wantText || cur != wantCur {
+				t.Errorf("got (%q, %d), want (%q, %d)", string(text), cur, wantText, wantCur)
+			}
+			if e.Visual() != VisualNone {
+				t.Errorf("expected VisualNone after %q, got %v", seq, e.Visual())
+			}
+		})
+	}
+
+	run("v2ld", "abcdef", 1, "v2ld", "aef", 1, Register{Text: "bcd", Type: Charwise}, false)
+	run("v2l o h d", "abcdef", 2, "v2lohd", "af", 1, Register{Text: "bcde", Type: Charwise}, false)
+	run("v2l Esc gv d", "abcdef", 1, "v2l\x1bgvd", "aef", 1, Register{Text: "bcd", Type: Charwise}, false)
+	run("v2hy cursor at start", "hello world", 4, "v2hy", "hello world", 2, Register{Text: "llo", Type: Charwise}, false)
+	run("viwd", "hello world", 1, "viwd", " world", 0, Register{Text: "hello", Type: Charwise}, false)
+	run("va\"d", `foo "bar" baz`, 6, `va"d`, "foo  baz", 4, Register{Text: `"bar"`, Type: Charwise}, false)
+	run("vi(d", "foo(bar)baz", 5, "vi(d", "foo()baz", 4, Register{Text: "bar", Type: Charwise}, false)
+	run("vd empty middle line", "a\n\nb", 2, "vd", "a\nb", 2, Register{Text: "\n", Type: Charwise}, false)
+	run("vjd across empty", "a\n\nb", 0, "vjd", "b", 0, Register{Text: "a\n\n", Type: Charwise}, false)
+	run("Vd middle line", "a\nb\nc", 2, "Vd", "a\nc", 2, Register{Text: "b\n", Type: Linewise}, false)
+	run("Vjd last two", "a\nb\nc", 2, "Vjd", "a", 0, Register{Text: "b\nc\n", Type: Linewise}, false)
+	run("Vc preserves indent", "a\n  b\nc", 4, "Vc", "a\n  \nc", 4, Register{Text: "  b\n", Type: Linewise}, true)
+	run("Vy cursor at start", "hello\nworld", 8, "Vy", "hello\nworld", 6, Register{Text: "world\n", Type: Linewise}, false)
+	run("v2l~", "hello", 0, "v2l~", "HELlo", 0, Register{}, false)
+	run("v2lU", "hello", 0, "v2lU", "HELlo", 0, Register{}, false)
+	run("v2lu", "HELLO", 0, "v2lu", "helLO", 0, Register{}, false)
+	run("v2lrx", "hello", 1, "v2lrx", "hxxxo", 1, Register{}, false)
+	run("Vj>", "a\n\nb", 0, "V2j>", "  a\n\n  b", 2, Register{}, false)
+	run("Vj<", "  a\n\n  b", 2, "V2j<", "a\n\nb", 0, Register{}, false)
+	run("VjJ", "a\nb\nc", 0, "VjJ", "a b\nc", 1, Register{}, false)
+
+	// Switching v <-> V and escaping
+	var e Engine
+	text := []rune("ab\ncd")
+	e.Process(text, 1, 'v')
+	if e.Visual() != VisualChar {
+		t.Fatalf("expected VisualChar")
+	}
+	e.Process(text, 1, 'V')
+	if e.Visual() != VisualLine {
+		t.Fatalf("expected VisualLine")
+	}
+	sel, ok := e.Selection(text, 1)
+	if !ok || !sel.Linewise || sel.Start != 0 || sel.End != 2 {
+		t.Errorf("V selection = %+v ok=%v, want [0,2] linewise", sel, ok)
+	}
+	e.Process(text, 1, 'V')
+	if e.Visual() != VisualNone {
+		t.Fatalf("pressing V in VisualLine should exit")
+	}
+}

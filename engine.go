@@ -109,8 +109,64 @@ type Engine struct {
 	hasDesiredCol bool
 	desiredCol    int
 
+	// Visual mode state and previous selection for gv.
+	visual     VisualMode
+	anchor     int
+	lastVisual VisualMode
+	lastAnchor int
+	lastCursor int
+
 	// Pending key buffer for Status() display.
 	pending []rune
+}
+
+// Visual returns the current visual mode (VisualNone, VisualChar, or VisualLine).
+func (e *Engine) Visual() VisualMode {
+	return e.visual
+}
+
+// ExitVisual leaves visual mode (if active) without saving it as the last selection.
+func (e *Engine) ExitVisual() {
+	e.visual = VisualNone
+}
+
+// ResetAll clears both pending command state and visual mode state.
+func (e *Engine) ResetAll() {
+	e.Reset()
+	e.visual = VisualNone
+	e.ClearDesiredCol()
+}
+
+// Selection returns the active visual selection range [Start, End) (or linewise
+// bounds when in VisualLine mode). Returns ok=false when not in visual mode.
+func (e *Engine) Selection(text []rune, cursor int) (Range, bool) {
+	if e.visual == VisualNone {
+		return Range{}, false
+	}
+	n := len(text)
+	if n == 0 {
+		return Range{Linewise: e.visual == VisualLine}, true
+	}
+	a := ClampNormal(text, e.anchor)
+	c := ClampNormal(text, cursor)
+	lo, hi := min(a, c), max(a, c)
+	if e.visual == VisualLine {
+		ls, _ := lineBounds(text, lo)
+		_, le := lineBounds(text, hi)
+		return Range{Start: ls, End: le, Linewise: true}, true
+	}
+	end := hi
+	if end < n {
+		end++
+	}
+	return Range{Start: lo, End: end, Linewise: false}, true
+}
+
+func (e *Engine) saveAndExitVisual(cursor int) {
+	e.lastVisual = e.visual
+	e.lastAnchor = e.anchor
+	e.lastCursor = cursor
+	e.visual = VisualNone
 }
 
 // ClearDesiredCol resets the remembered column used by j/k/gg/G.
@@ -169,8 +225,16 @@ func (e *Engine) Reset() {
 func (e *Engine) Process(text []rune, cursor int, key Key) Result {
 	r := rune(key)
 
-	// Handle escape: always cancel.
+	// Handle escape: cancel pending sequence first, otherwise exit visual mode.
 	if key == KeyEsc {
+		if e.Pending() {
+			return e.cancel()
+		}
+		if e.visual != VisualNone {
+			e.saveAndExitVisual(cursor)
+			e.Reset()
+			return Result{Kind: ResultCancel}
+		}
 		return e.cancel()
 	}
 
@@ -229,7 +293,23 @@ func (e *Engine) cancel() Result {
 // ---------------------------------------------------------------------------
 
 func (e *Engine) handleIdle(text []rune, cursor int, r rune, cnt int) Result {
+	if e.visual != VisualNone {
+		return e.handleVisual(text, cursor, r, cnt)
+	}
 	switch r {
+	case 'v':
+		e.Reset()
+		e.ClearDesiredCol()
+		e.visual = VisualChar
+		e.anchor = ClampNormal(text, cursor)
+		return Result{Kind: ResultNavigate, Cursor: e.anchor}
+	case 'V':
+		e.Reset()
+		e.ClearDesiredCol()
+		e.visual = VisualLine
+		e.anchor = ClampNormal(text, cursor)
+		return Result{Kind: ResultNavigate, Cursor: e.anchor}
+
 	case 'h':
 		return e.navigateMotion(text, cursor, motionH, cnt)
 	case 'j':
@@ -653,6 +733,16 @@ func (e *Engine) handleG(text []rune, cursor int, r rune, cnt int) Result {
 			return Result{Kind: ResultNone}
 		}
 		return e.cancel()
+	case 'v':
+		if e.op == OpNone && e.visual == VisualNone && e.lastVisual != VisualNone {
+			e.visual = e.lastVisual
+			e.anchor = ClampNormal(text, e.lastAnchor)
+			cur := ClampNormal(text, e.lastCursor)
+			e.Reset()
+			e.ClearDesiredCol()
+			return Result{Kind: ResultNavigate, Cursor: cur}
+		}
+		return e.cancel()
 	}
 
 	return e.cancel()
@@ -692,7 +782,17 @@ func (e *Engine) handleTextObj(text []rune, cursor int, r rune) Result {
 	op := e.op
 	e.Reset()
 	e.ClearDesiredCol()
-	if rng.Start == rng.End {
+	if e.visual != VisualNone {
+		if rng.Start == rng.End && !rng.Linewise {
+			return Result{Kind: ResultNone}
+		}
+		if rng.Linewise {
+			e.visual = VisualLine
+		}
+		e.anchor = ClampNormal(text, rng.Start)
+		return Result{Kind: ResultNavigate, Cursor: ClampNormal(text, max(rng.Start, rng.End-1))}
+	}
+	if rng.Start == rng.End && !rng.Linewise {
 		// Empty range — no-op.
 		return Result{Kind: ResultNone}
 	}
@@ -805,7 +905,212 @@ func (e *Engine) handleChar(text []rune, cursor int, r rune, cnt int) Result {
 	return e.navigateChar(text, cursor, ch, e.lastDir, e.lastTill, cnt)
 }
 
+func (e *Engine) handleVisual(text []rune, cursor int, r rune, cnt int) Result {
+	switch r {
+	case 'v':
+		if e.visual == VisualChar {
+			e.saveAndExitVisual(cursor)
+			e.Reset()
+			return Result{Kind: ResultCancel}
+		}
+		e.visual = VisualChar
+		e.Reset()
+		return Result{Kind: ResultNavigate, Cursor: ClampNormal(text, cursor)}
+	case 'V':
+		if e.visual == VisualLine {
+			e.saveAndExitVisual(cursor)
+			e.Reset()
+			return Result{Kind: ResultCancel}
+		}
+		e.visual = VisualLine
+		e.Reset()
+		return Result{Kind: ResultNavigate, Cursor: ClampNormal(text, cursor)}
+	case 'o':
+		newAnchor := ClampNormal(text, cursor)
+		newCur := ClampNormal(text, e.anchor)
+		e.anchor = newAnchor
+		e.Reset()
+		e.ClearDesiredCol()
+		return Result{Kind: ResultNavigate, Cursor: newCur}
+	case 'i':
+		e.record('i')
+		e.state = stTextObj
+		e.kind = TextObjInner
+		return Result{Kind: ResultNone}
+	case 'a':
+		e.record('a')
+		e.state = stTextObj
+		e.kind = TextObjA
+		return Result{Kind: ResultNone}
+
+	// Motions keep visual mode active.
+	case 'h':
+		return e.navigateMotion(text, cursor, motionH, cnt)
+	case 'j':
+		return e.navigateMotion(text, cursor, motionJ, cnt)
+	case 'k':
+		return e.navigateMotion(text, cursor, motionK, cnt)
+	case 'l':
+		return e.navigateMotion(text, cursor, motionL, cnt)
+	case 'w':
+		return e.navigateMotion(text, cursor, motionW, cnt)
+	case 'b':
+		return e.navigateMotion(text, cursor, motionB, cnt)
+	case 'e':
+		return e.navigateMotion(text, cursor, motionE, cnt)
+	case 'W':
+		return e.navigateMotion(text, cursor, motionBigW, cnt)
+	case 'B':
+		return e.navigateMotion(text, cursor, motionBigB, cnt)
+	case 'E':
+		return e.navigateMotion(text, cursor, motionBigE, cnt)
+	case '0':
+		return e.navigateMotion(text, cursor, motionZero, 0)
+	case '$':
+		return e.navigateMotion(text, cursor, motionDollar, cnt)
+	case '^':
+		return e.navigateMotion(text, cursor, motionCaret, cnt)
+	case '{':
+		return e.navigateMotion(text, cursor, motionOBrace, cnt)
+	case '}':
+		return e.navigateMotion(text, cursor, motionCBrace, cnt)
+	case '%':
+		return e.navigateMotion(text, cursor, motionPercent, cnt)
+	case 'G':
+		if !e.hasExplicitCount() {
+			return e.navigateMotion(text, cursor, motionG, 0)
+		}
+		return e.navigateMotion(text, cursor, motionGG, cnt)
+	case 'g':
+		e.record('g')
+		e.state = stG
+		return Result{Kind: ResultNone}
+	case 'f':
+		e.record('f')
+		e.state = stChar
+		e.lastDir = 1
+		e.lastTill = false
+		return Result{Kind: ResultNone}
+	case 't':
+		e.record('t')
+		e.state = stChar
+		e.lastDir = 1
+		e.lastTill = true
+		return Result{Kind: ResultNone}
+	case 'F':
+		e.record('F')
+		e.state = stChar
+		e.lastDir = -1
+		e.lastTill = false
+		return Result{Kind: ResultNone}
+	case 'T':
+		e.record('T')
+		e.state = stChar
+		e.lastDir = -1
+		e.lastTill = true
+		return Result{Kind: ResultNone}
+	case ';':
+		if e.lastChar == 0 {
+			return Result{Kind: ResultNone}
+		}
+		return e.navigateChar(text, cursor, e.lastChar, e.lastDir, e.lastTill, cnt)
+	case ',':
+		if e.lastChar == 0 {
+			return Result{Kind: ResultNone}
+		}
+		return e.navigateChar(text, cursor, e.lastChar, -e.lastDir, e.lastTill, cnt)
+
+	// Visual operators.
+	case 'd', 'x':
+		return e.execVisual(cursor, OpDelete, e.selectionOrEmpty(text, cursor), false, 0)
+	case 'c', 's':
+		return e.execVisual(cursor, OpChange, e.selectionOrEmpty(text, cursor), true, 0)
+	case 'y':
+		return e.execVisual(cursor, OpYank, e.selectionOrEmpty(text, cursor), false, 0)
+	case 'D', 'X':
+		return e.execVisual(cursor, OpDelete, visualLineRange(text, e.selectionOrEmpty(text, cursor)), false, 0)
+	case 'C', 'S':
+		return e.execVisual(cursor, OpChange, visualLineRange(text, e.selectionOrEmpty(text, cursor)), true, 0)
+	case 'Y':
+		return e.execVisual(cursor, OpYank, visualLineRange(text, e.selectionOrEmpty(text, cursor)), false, 0)
+	case '~':
+		return e.execVisual(cursor, OpToggleCase, e.selectionOrEmpty(text, cursor), false, 0)
+	case 'u':
+		return e.execVisual(cursor, OpLowerCase, e.selectionOrEmpty(text, cursor), false, 0)
+	case 'U':
+		return e.execVisual(cursor, OpUpperCase, e.selectionOrEmpty(text, cursor), false, 0)
+	case '>':
+		return e.execVisual(cursor, OpIndent, visualLineRange(text, e.selectionOrEmpty(text, cursor)), false, cnt)
+	case '<':
+		return e.execVisual(cursor, OpDedent, visualLineRange(text, e.selectionOrEmpty(text, cursor)), false, cnt)
+	case 'J':
+		lr := visualLineRange(text, e.selectionOrEmpty(text, cursor))
+		if LineStart(text, lr.Start) == LineStart(text, lr.End) {
+			nextLine := moveLineStart(text, lr.Start, 1)
+			if nextLine == LineStart(text, lr.Start) {
+				e.saveAndExitVisual(cursor)
+				e.Reset()
+				e.ClearDesiredCol()
+				return Result{Kind: ResultNone}
+			}
+			_, lr.End = lineBounds(text, nextLine)
+		}
+		return e.execVisual(cursor, OpJoin, lr, false, 0)
+	case 'r':
+		e.record('r')
+		e.state = stReplace
+		return Result{Kind: ResultNone}
+	}
+
+	if e.hasExplicitCount() {
+		e.Reset()
+	}
+	return Result{Kind: ResultNone}
+}
+
+func (e *Engine) selectionOrEmpty(text []rune, cursor int) Range {
+	rng, _ := e.Selection(text, cursor)
+	return rng
+}
+
+func visualLineRange(text []rune, rng Range) Range {
+	if len(text) == 0 {
+		return Range{Linewise: true}
+	}
+	if rng.Linewise {
+		return rng
+	}
+	ls := LineStart(text, rng.Start)
+	endPos := rng.Start
+	if rng.End > rng.Start {
+		endPos = rng.End - 1
+	}
+	_, le := lineBounds(text, endPos)
+	return Range{Start: ls, End: le, Linewise: true}
+}
+
+func (e *Engine) execVisual(cursor int, op Op, rng Range, insert bool, count int) Result {
+	e.saveAndExitVisual(cursor)
+	e.Reset()
+	e.ClearDesiredCol()
+	return Result{
+		Kind:   ResultExecute,
+		Op:     op,
+		Range:  rng,
+		Cursor: rng.Start,
+		Insert: insert,
+		Count:  count,
+		Visual: true,
+	}
+}
+
 func (e *Engine) handleReplace(text []rune, cursor int, r rune, cnt int) Result {
+	if e.visual != VisualNone {
+		rng := e.selectionOrEmpty(text, cursor)
+		res := e.execVisual(cursor, OpReplace, rng, false, 0)
+		res.Char = r
+		return res
+	}
 	e.Reset()
 	e.ClearDesiredCol()
 	ls, le := lineBounds(text, cursor)

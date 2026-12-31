@@ -81,6 +81,15 @@ const (
 	ResultInsert                     // enter insert mode at Cursor without mutating text
 )
 
+// VisualMode indicates whether the engine is in a visual selection mode.
+type VisualMode int
+
+const (
+	VisualNone VisualMode = iota // normal mode
+	VisualChar                   // v — characterwise visual selection
+	VisualLine                   // V — linewise visual selection
+)
+
 // Result is the output of the engine after processing a key.
 // When Kind is ResultNavigate or ResultInsert, Cursor holds the new position.
 // When Kind is ResultExecute, Op, Range, and op-specific fields are set.
@@ -94,6 +103,7 @@ type Result struct {
 	Char         rune
 	InsertText   string
 	KeepRegister bool
+	Visual       bool
 }
 
 // Key represents a single key press for the composition engine.

@@ -41,7 +41,11 @@ func ApplyWithShiftWidth(res Result, text []rune, cursor int, shiftWidth int) Ap
 	case OpDelete, OpChange, OpYank:
 		var ar ApplyResult
 		if res.Range.Linewise {
-			ar = applyLinewiseOp(res.Op, text, cursor, res.Range)
+			yankPos := cursor
+			if res.Visual {
+				yankPos = res.Cursor
+			}
+			ar = applyLinewiseOp(res.Op, text, yankPos, res.Range)
 		} else {
 			ar = applyCharwiseOp(res.Op, text, cursor, res.Range)
 		}
