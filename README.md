@@ -1,6 +1,6 @@
 # go-motion
 
-A Vim motion library for Go. Pure functions on `[]rune` + cursor position — faithful to neovim behavior.
+A Vim-style motion, command-composition, and editing library for Go, operating on caller-owned `[]rune` buffers.
 
 ## Usage
 
@@ -14,29 +14,33 @@ rng := motion.WordInner(text, cursor)
 
 // Or use the Engine for key sequence composition:
 var eng motion.Engine
+var result motion.Result
 for _, key := range "d2w" {
-    result := eng.Process(text, cursor, motion.Key(key))
+    result = eng.Process(text, cursor, motion.Key(key))
 }
 // result.Kind == motion.ResultExecute
 // result.Op == motion.OpDelete
 // result.Range covers the next 2 words
+applied := motion.Apply(result, text, cursor)
+text, cursor = applied.Text, applied.Cursor
 ```
 
 ## Package Structure
 
-| File                  | Contents                                                                       |
-| --------------------- | ------------------------------------------------------------------------------ |
-| `types.go`            | Core types: `Range`, `Op`, `Result`, `Key`, `TextObjKind`, `TextObjDelim`      |
-| `classify.go`         | Character classification (Keyword/NonKeyword/Space/Emoji)                      |
-| `motion_word.go`      | Word motions: `w`, `b`, `e`, `ge` and bigword `W`, `B`, `E`, `gE`              |
-| `motion_line.go`      | Line motions: `0`, `$`, `^`, `g_`                                              |
-| `motion_search.go`    | Char search: `f`, `F`, `t`, `T`                                                |
-| `motion_bracket.go`   | Bracket matching `%`                                                           |
-| `motion_paragraph.go` | Paragraph motions `{`, `}`                                                     |
-| `motion_buffer.go`    | Buffer motions: `gg`, `G`                                                      |
-| `textobj.go`          | Text objects: `iw`/`aw`, `iW`/`aW`, `i"`/`a"`, `i(`/`a(`, `it`/`at`, `ip`/`ap` |
-| `operators.go`        | Operators: `OpDelete`, `OpChange`, `OpYank` + `ApplyOp`                        |
-| `engine.go`           | Composition state machine                                                      |
+| File                  | Contents                                                                                            |
+| --------------------- | --------------------------------------------------------------------------------------------------- |
+| `types.go`            | Core types: `Range`, `Register`, `Op`, `Result`, `Key`, `VisualMode`, `TextObjKind`, `TextObjDelim` |
+| `classify.go`         | Character classification (Keyword/NonKeyword/Space/Emoji)                                           |
+| `motion_word.go`      | Word motions: `w`, `b`, `e`, `ge` and bigword `W`, `B`, `E`, `gE`                                   |
+| `motion_line.go`      | Line motions: `0`, `$`, `^`, `g_`                                                                   |
+| `motion_search.go`    | Char search: `f`, `F`, `t`, `T`                                                                     |
+| `motion_bracket.go`   | Bracket matching `%`                                                                                |
+| `motion_paragraph.go` | Paragraph motions `{`, `}`                                                                          |
+| `motion_buffer.go`    | Buffer motions: `gg`, `G`                                                                           |
+| `textobj.go`          | Text objects: `iw`/`aw`, `iW`/`aW`, `i"`/`a"`, `i(`/`a(`, `it`/`at`, `ip`/`ap`                      |
+| `operators.go`        | Edit operations and helpers: `Apply`, `ApplyOp`, `ApplyPaste`                                       |
+| `history.go`          | Undo/redo history using text and cursor snapshots                                                   |
+| `engine.go`           | Stateful key-sequence, visual-selection, and repeat engine                                          |
 
 ## Motion Functions
 
@@ -70,20 +74,20 @@ All motions follow: `func(text []rune, pos int, count ...int) int`
 
 Text object functions return `Range{start, end}` (exclusive end).
 
-| Function         | Keys                   | Description                                 |
-| ---------------- | ---------------------- | ------------------------------------------- |
-| `WordInner`      | `iw`                   | Inner word                                  |
-| `WordA`          | `aw`                   | A word (includes trailing whitespace)       |
-| `BigWordInner`   | `iW`                   | Inner bigword                               |
-| `BigWordA`       | `aW`                   | A bigword                                   |
-| `QuoteInner`     | `i"`, `i'`, `` i` ``   | Inside quotes                               |
-| `QuoteA`         | `a"`, `a'`, `` a` ``   | Including quotes                            |
-| `PairInner`      | `i(`, `i[`, `i{`, `i<` | Inside pair                                 |
-| `PairA`          | `a(`, `a[`, `a{`, `a<` | Including delimiters                        |
-| `TagInner`       | `it`                   | Inside HTML/XML tag                         |
-| `TagA`           | `at`                   | Including tag                               |
-| `ParagraphInner` | `ip`                   | Current paragraph (no blank lines)          |
-| `ParagraphA`     | `ap`                   | Current paragraph (with surrounding blanks) |
+| Function         | Keys                             | Description                                 |
+| ---------------- | -------------------------------- | ------------------------------------------- |
+| `WordInner`      | `iw`                             | Inner word                                  |
+| `WordA`          | `aw`                             | A word (includes trailing whitespace)       |
+| `BigWordInner`   | `iW`                             | Inner bigword                               |
+| `BigWordA`       | `aW`                             | A bigword                                   |
+| `QuoteInner`     | `i"`, `i'`, `` i` ``             | Inside quotes                               |
+| `QuoteA`         | `a"`, `a'`, `` a` ``             | Including quotes                            |
+| `PairInner`      | `i(`/`ib`, `i[`, `i{`/`iB`, `i<` | Inside pair                                 |
+| `PairA`          | `a(`/`ab`, `a[`, `a{`/`aB`, `a<` | Including delimiters                        |
+| `TagInner`       | `it`                             | Inside HTML/XML tag                         |
+| `TagA`           | `at`                             | Including tag                               |
+| `ParagraphInner` | `ip`                             | Current paragraph (no blank lines)          |
+| `ParagraphA`     | `ap`                             | Current paragraph (with surrounding blanks) |
 
 ## Operators
 
@@ -97,19 +101,22 @@ func ApplyOp(op Op, text []rune, cursor int, r Range) ApplyResult
 | `OpChange` | Remove range, enter insert | At range start |
 | `OpYank`   | Copy range to Yanked field | Unchanged      |
 
-`ApplyResult` fields: `Text []rune`, `Cursor int`, `Insert bool`, `Yanked []rune`. The caller is responsible for managing mode and yank register.
+`ApplyResult` fields: `Text []rune`, `Cursor int`, `Insert bool`, `Yanked Register`, `Empty bool`. `Yanked` includes the text and whether it is characterwise or linewise. The caller handles mode transitions and stores returned registers.
+
+`Apply` also handles opening lines, replacement, joining, case conversion, and indentation. Use `ApplyWithShiftWidth` to choose the indentation width and `ApplyPaste` to apply register-based paste.
 
 ## Engine
 
-The `Engine` type manages the Vim command composition state machine:
+The `Engine` type composes Vim key sequences against the supplied buffer and cursor, then returns a `Result`. `Apply` and `ApplyPaste` perform edits separately. The engine returns undo/redo requests; `History` stores snapshots for the caller to restore.
 
 - **Idle** — waiting for a command
-- **Operator pending** — received `d`, `c`, or `y`, waiting for motion/textobj
+- **Operator pending** — an operator such as `d`, `c`, `y`, `>`, or `<` is waiting for a motion or text object
 - **Text object pending** — received `i` or `a`, waiting for delimiter
 - **Char search pending** — received `f`, `F`, `t`, `T`, waiting for target char
+- **Replace pending** — received `r`, waiting for the replacement character
 - **G prefix** — received `g`, waiting for next key
 
-### States
+### Core Composition States
 
 | Input           | Idle                     | Op Pending                   | G Pending             | TextObj Pending  | Char Pending     |
 | --------------- | ------------------------ | ---------------------------- | --------------------- | ---------------- | ---------------- |
@@ -131,7 +138,7 @@ The `Engine` type manages the Vim command composition state machine:
 ```go
 eng.Process(text, cursor, motion.Key('d')) // starts an operator
 if eng.Pending() {
-    // Engine is waiting for a motion or text object.
+    // Engine is waiting for the rest of a key sequence.
     // Route subsequent keys to the engine.
 }
 ```
@@ -177,12 +184,12 @@ These are tracked as known limitations. Contributions welcome.
 | Named registers         | `"`, `0-9`, `a-z`                           | Not implemented |
 | Macros                  | `q`, `@`                                    | Not implemented |
 
-Implemented beyond core motions: `i`/`I`/`a`/`A`/`o`/`O`/`s`/`S`, `x`/`X`/`D`/`C`/`Y`, `r`, `J`, `~`, `gu`/`gU`, `>`/`<`, visual char/line (`v`/`V`/`o`/`gv`), `p`/`P` paste with `Register{Text, Type}`, `History` undo/redo (`u`/`Ctrl-r`), sticky column (`curswant`), and dot repeat (`.`).
+Implemented beyond core motions: `h`/`j`/`k`/`l`, `i`/`I`/`a`/`A`/`o`/`O`/`s`/`S`, `x`/`X`/`D`/`C`/`Y`, `r`, `J`, `~`, `gu`/`gU`, `>`/`<`, visual char/line (`v`/`V`/`o`/`gv`), `p`/`P` paste with `Register{Text, Type}`, history snapshots and undo/redo (`u`/`Ctrl-r`), sticky column (`curswant`), and dot repeat (`.`).
 
 ## Design Notes
 
 - All functions operate on `[]rune` for correct multi-byte handling.
-- No global state. The `Engine` is the only stateful type and is safe for single‑threaded use.
+- No global state. `Engine` and `History` hold caller-owned state; keep them per editor/buffer.
 - Line motions on `\n`: `LineStart` skips to the next line, `LineEnd` stays on the previous line.
 - Paragraphs are separated by blank lines, matching neovim's `findpar()`.
 - Bracket matching `%` supports `()`, `[]`, `{}` with nesting tracking.
